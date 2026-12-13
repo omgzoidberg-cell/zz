@@ -37,6 +37,7 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.DisplayCutout;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -93,6 +94,7 @@ import com.diga.gecko.core.V0212Logic;
 import com.diga.gecko.core.V0213Logic;
 import com.diga.gecko.core.V0214Logic;
 import com.diga.gecko.core.V0215Logic;
+import com.diga.gecko.core.V0216Logic;
 import com.diga.gecko.data.Bookmark;
 import com.diga.gecko.data.BrowserDataLogic;
 import com.diga.gecko.data.BrowserSettings;
@@ -144,7 +146,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 火狐版（zz）v0.2.15：GeckoView 引擎 + sing-box 双开关，z 功能搬运版。
+ * 火狐版（zz）v0.2.16：GeckoView 引擎 + sing-box 双开关，z 功能搬运版。
  * Gecko prefs 静态指向固定本地 mixed 端口（SOCKS5 远程 DNS），内核常驻：
  * 浏览器关=direct、开=浏览器侧节点、只开系统=接管系统侧（fail-closed）。
  * 翻译/广告拦截经内置扩展桥（BridgeExtension），App 自发请求统一走
@@ -161,7 +163,7 @@ public class MainActivity extends Activity {
     private static final int REQ_CAMERA = 45;
     private static final int REQ_WALLPAPER = 46;
     private static final String HOME = "https://www.google.com/";
-    private static final String VERSION = "0.2.15";
+    private static final String VERSION = "0.2.16";
 
     private ProxyManager proxy;
     private BrowserStore browserStore;
@@ -299,6 +301,16 @@ public class MainActivity extends Activity {
     private final WeakHashMap<Switch, Integer> themeSwitches = new WeakHashMap<>();
     // 耗电：前台标记 + 历史落盘去抖
     private boolean foreground = false;
+    // v0.2.16 回前台黑屏修复：记录进后台时刻，停留久才重挂 surface
+    private long pausedAtMs = 0L;
+    // v0.2.16 主页快捷网站长按拖动排序状态
+    private LinearLayout homeGrid;
+    private HomeShortcut dragShortcut;
+    private View dragCell;
+    private int dragFromIndex = -1;
+    private float dragDownRawX = 0f;
+    private float dragDownRawY = 0f;
+    private boolean dragMoved = false;
     private boolean historySaveScheduled = false;
     private final Runnable historySaveRunnable = () -> {
         historySaveScheduled = false;
@@ -379,6 +391,13 @@ public class MainActivity extends Activity {
         super.onResume();
         foreground = true;
         syncSessionActive();
+        // v0.2.16：切后台久了回来网页区黑（标签栏还在）——
+        // surface 被系统回收后 GeckoView 没重挂。按停留时长
+        // 判定恢复动作，短暂切回不动页面状态。
+        long backgroundMs = pausedAtMs == 0L ? 0L
+                : SystemClock.elapsedRealtime() - pausedAtMs;
+        pausedAtMs = 0L;
+        recoverWebSurface(backgroundMs);
         handler.removeCallbacks(this::pollRevoke);
         handler.postDelayed(this::pollRevoke, V023Logic.REVOKE_POLL_MS);
     }
@@ -387,6 +406,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         foreground = false;
+        pausedAtMs = SystemClock.elapsedRealtime();
         // 耗电：后台停轮询、冻结当前标签（媒体播放中除外）、刷历史落盘
         handler.removeCallbacks(this::pollRevoke);
         syncSessionActive();
@@ -407,6 +427,111 @@ public class MainActivity extends Activity {
                 t.session.setActive(active);
             } catch (Throwable ignored) {
             }
+        }
+    }
+
+    /**
+     * v0.2.16 回前台黑屏修复：后台停留久时 surface 可能已被
+     * 系统回收，GeckoView 仍挂旧 surface 显示黑面。重绑当前
+     * session + requestNewSurface 请求新 surface 重绘，不刷新；
+     * 重挂后截图采样确认仍全黑才 reload 兜底。短暂切回
+     * （<30s）且绑定正常时什么都不做，不丢页面状态。
+     */
+    private void recoverWebSurface(long backgroundMs) {
+        Tab tab = currentTab();
+        if (tab == null || runtime == null || geckoView == null) return;
+        V0216Logic.ResumeAction action = V0216Logic.INSTANCE.resumeAction(
+                tab.home,
+                tab.session != null,
+                tab.session != null && tab.session.isOpen(),
+                geckoView.getSession() == tab.session,
+                backgroundMs);
+        log("[resume] action=" + action + " backgroundMs=" + backgroundMs
+                + " home=" + tab.home);
+        if (action == V0216Logic.ResumeAction.NONE) return;
+        if (action == V0216Logic.ResumeAction.RELOAD_PAGE) {
+            ensureSession(tab);
+            if (tab.session == null) return;
+            geckoView.setSession(tab.session);
+            syncSessionActive();
+            showWeb();
+            String url = tab.url;
+            handler.post(() -> {
+                try {
+                    if (tab.session != null && tab == currentTab()) {
+                        tab.session.loadUri(url);
+                    }
+                } catch (Throwable e) {
+                    log("[resume] 重建加载失败: " + e);
+                }
+            });
+            return;
+        }
+        // REATTACH_SURFACE：下一帧等窗口可见/layout 后再重挂
+        String tabId = tab.id;
+        String url = tab.url;
+        handler.post(() -> {
+            if (!foreground || tab != currentTab() || tab.home
+                    || tab.session == null) {
+                return;
+            }
+            try {
+                if (geckoView.getSession() != tab.session) {
+                    geckoView.setSession(tab.session);
+                }
+                tab.session.setActive(true);
+                tab.session.setFocused(true);
+                geckoView.requestNewSurface();
+                geckoView.invalidate();
+                log("[resume] 已重挂 surface，等待重绘");
+            } catch (Throwable e) {
+                log("[resume] 重挂 surface 失败: " + e);
+                return;
+            }
+            handler.postDelayed(
+                    () -> checkBlackFrameAfterResume(tabId, url),
+                    V0216Logic.RESUME_RELOAD_CHECK_MS);
+        });
+    }
+
+    /** 重挂后截图采样：确认全黑才 reload，拿不到证据不刷新。 */
+    private void checkBlackFrameAfterResume(String tabId, String url) {
+        Tab tab = currentTab();
+        if (!foreground || tab == null || tab.home || tab.session == null
+                || !tabId.equals(tab.id)) {
+            return;
+        }
+        try {
+            geckoView.capturePixels().accept(bitmap -> {
+                boolean black = false;
+                if (bitmap != null && bitmap.getWidth() > 0
+                        && bitmap.getHeight() > 0) {
+                    int[] samples = new int[25];
+                    int i = 0;
+                    for (int gy = 0; gy < 5; gy++) {
+                        for (int gx = 0; gx < 5; gx++) {
+                            int x = Math.min(bitmap.getWidth() - 1,
+                                    bitmap.getWidth() * (gx * 2 + 1) / 10);
+                            int y = Math.min(bitmap.getHeight() - 1,
+                                    bitmap.getHeight() * (gy * 2 + 1) / 10);
+                            samples[i++] = bitmap.getPixel(x, y);
+                        }
+                    }
+                    black = V0216Logic.INSTANCE.isBlackFrame(samples);
+                }
+                log("[resume] 黑帧检查 black=" + black);
+                Tab now = currentTab();
+                boolean same = now != null && tabId.equals(now.id)
+                        && url.equals(now.url) && !now.home;
+                if (V0216Logic.INSTANCE.shouldFallbackReload(
+                        black, same, foreground)
+                        && now.session != null) {
+                    log("[resume] 仍全黑，reload 兜底");
+                    now.session.reload();
+                }
+            }, error -> log("[resume] 黑帧检查失败，不刷新: " + error));
+        } catch (Throwable e) {
+            log("[resume] 黑帧检查异常，不刷新: " + e);
         }
     }
 
@@ -2378,17 +2503,19 @@ public class MainActivity extends Activity {
 
         // 快捷方式（默认只有 Google，长按编辑/删除，+ 添加）
         LinearLayout grid = new LinearLayout(this);
+        homeGrid = grid;
         grid.setOrientation(LinearLayout.VERTICAL);
         grid.setPadding(dp(24), 0, dp(24), dp(8));
         LinearLayout row = null;
         int col = 0;
-        for (HomeShortcut sc : shortcuts) {
+        for (int idx = 0; idx < shortcuts.size(); idx++) {
+            HomeShortcut sc = shortcuts.get(idx);
             if (col % 4 == 0) {
                 row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 grid.addView(row);
             }
-            row.addView(shortcutCell(sc), new LinearLayout.LayoutParams(
+            row.addView(shortcutCell(sc, idx), new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             col++;
         }
@@ -2496,7 +2623,7 @@ public class MainActivity extends Activity {
         return bitmap;
     }
 
-    private View shortcutCell(HomeShortcut sc) {
+    private View shortcutCell(HomeShortcut sc, int index) {
         LinearLayout cell = new LinearLayout(this);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.CENTER);
@@ -2533,12 +2660,112 @@ public class MainActivity extends Activity {
         name.setMaxLines(1);
         cell.addView(name);
         cell.setPadding(0, dp(8), 0, dp(8));
+        cell.setContentDescription(sc.getTitle());
         cell.setOnClickListener(v -> navigate(sc.getUrl()));
+        // v0.2.16 长按拖动换顺序：长按震动进拖动，拖到目标
+        // 位置松手保存；长按原地松手仍打开编辑/删除，不冲突。
         cell.setOnLongClickListener(v -> {
-            editShortcut(sc);
+            dragShortcut = sc;
+            dragCell = cell;
+            dragFromIndex = index;
+            dragMoved = false;
+            cell.performHapticFeedback(
+                    HapticFeedbackConstants.LONG_PRESS);
+            cell.setScaleX(1.08f);
+            cell.setScaleY(1.08f);
+            cell.setAlpha(0.85f);
+            cell.setElevation(dp(8));
+            if (cell.getParent() != null) {
+                cell.getParent().requestDisallowInterceptTouchEvent(true);
+            }
             return true;
         });
+        cell.setOnTouchListener((v, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    dragDownRawX = event.getRawX();
+                    dragDownRawY = event.getRawY();
+                    return false;
+                case MotionEvent.ACTION_MOVE:
+                    if (dragShortcut == sc && dragCell == cell) {
+                        float dx = event.getRawX() - dragDownRawX;
+                        float dy = event.getRawY() - dragDownRawY;
+                        if (V0216Logic.INSTANCE.isDragMove(dx, dy)) {
+                            dragMoved = true;
+                        }
+                        if (dragMoved) {
+                            cell.setTranslationX(dx);
+                            cell.setTranslationY(dy);
+                        }
+                        return true;
+                    }
+                    return false;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (dragShortcut == sc && dragCell == cell) {
+                        boolean cancelled = event.getActionMasked()
+                                == MotionEvent.ACTION_CANCEL;
+                        finishShortcutDrag(sc, index, event, cancelled);
+                        return true;
+                    }
+                    return false;
+                default:
+                    return false;
+            }
+        });
         return cell;
+    }
+
+    /** 拖动结束：算目标位、保存新顺序；原地松手打开编辑。 */
+    private void finishShortcutDrag(HomeShortcut sc, int fromIndex,
+            MotionEvent event, boolean cancelled) {
+        View cell = dragCell;
+        boolean moved = dragMoved;
+        dragShortcut = null;
+        dragCell = null;
+        dragFromIndex = -1;
+        dragMoved = false;
+        if (cell != null) {
+            cell.setTranslationX(0f);
+            cell.setTranslationY(0f);
+            cell.setScaleX(1f);
+            cell.setScaleY(1f);
+            cell.setAlpha(1f);
+            cell.setElevation(0f);
+            if (cell.getParent() != null) {
+                cell.getParent().requestDisallowInterceptTouchEvent(false);
+            }
+        }
+        if (cancelled) {
+            refreshHome();
+            return;
+        }
+        if (!moved) {
+            // 长按原地松手：编辑/删除（原有能力保留）
+            editShortcut(sc);
+            return;
+        }
+        int target = fromIndex;
+        if (homeGrid != null && cell != null && cell.getHeight() > 0) {
+            int[] loc = new int[2];
+            homeGrid.getLocationOnScreen(loc);
+            float xInGrid = event.getRawX() - loc[0]
+                    - homeGrid.getPaddingLeft();
+            float yInGrid = event.getRawY() - loc[1]
+                    - homeGrid.getPaddingTop();
+            int gridWidth = homeGrid.getWidth()
+                    - homeGrid.getPaddingLeft() - homeGrid.getPaddingRight();
+            int t = V0216Logic.INSTANCE.dragTargetIndex(
+                    xInGrid, yInGrid, gridWidth, cell.getHeight(),
+                    shortcuts.size(), V0216Logic.HOME_GRID_COLUMNS);
+            if (t >= 0) target = t;
+        }
+        if (target != fromIndex) {
+            shortcuts = new ArrayList<>(V0216Logic.INSTANCE
+                    .moveItem(shortcuts, fromIndex, target));
+            saveBrowserData();
+        }
+        refreshHome();
     }
 
     /**
@@ -4271,12 +4498,15 @@ public class MainActivity extends Activity {
             });
         }
         viaSection("关于");
-        viaRow("zz", "火狐引擎 · v" + VERSION, null, null);
-        viaRow("上传自测", "选图验证网页能否读到文件", null,
-                v -> openUploadTestPage());
-        viaRow("日志", null, null, v -> {
+        // v0.2.16 设置清理：日志/上传自测入口去掉；日志后台
+        // 保留，长按版本号调取（页面菜单里也有日志入口）。
+        TextView versionRow = viaRow("zz", "火狐引擎 · v" + VERSION,
+                null, null);
+        View versionRowParent = (View) versionRow.getParent().getParent();
+        versionRowParent.setOnLongClickListener(v -> {
             refreshLog();
             showPage(logPage);
+            return true;
         });
     }
 

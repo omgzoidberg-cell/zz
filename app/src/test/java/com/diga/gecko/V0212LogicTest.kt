@@ -196,7 +196,7 @@ class V0212LogicTest {
                 "workspace/diga-gecko/app/src/main/java/com/diga/gecko/" +
                     "MainActivity.java"),
         ).firstOrNull { it.exists() }?.readText() ?: return
-        assertTrue(main.contains("VERSION = \"0.2.15\""))
+        assertTrue(main.contains("VERSION = \"0.2.16\""))
         // 自绘实心轨道/圆钮，不再给系统半透明轨道染色
         assertTrue(main.contains("solidSwitchTrack"))
         assertTrue(main.contains("solidSwitchThumb"))

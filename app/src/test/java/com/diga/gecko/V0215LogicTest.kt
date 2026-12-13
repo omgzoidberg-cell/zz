@@ -175,7 +175,7 @@ class V0215LogicTest {
         assertTrue(src.contains("showWallpaperMenu()"))
         assertTrue(src.contains("applyChromeStyle()"))
         assertTrue(src.contains("applyWallpaperMargins()"))
-        assertTrue(src.contains("\"0.2.15\""))
+        assertTrue(src.contains("\"0.2.16\""))
         // 底部不再有多标签图标，设置页不再有壁纸开关行
         assertFalse(src.contains("bottomIcon(\"▢\""))
         assertFalse(src.contains("viaSwitchRow(\"主页壁纸\""))

@@ -34,6 +34,8 @@ import com.google.mlkit.vision.barcode.BarcodeScanner;
 import com.google.mlkit.vision.barcode.common.Barcode;
 import com.google.mlkit.vision.common.InputImage;
 
+import com.diga.gecko.core.V0216Logic;
+
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -68,7 +70,6 @@ public class QrScannerActivity extends Activity implements LifecycleOwner {
     private final AtomicBoolean delivered = new AtomicBoolean(false);
 
     private PreviewView previewView;
-    private TextView hintView;
     private TextView messageView;
     private Button galleryButton;
 
@@ -95,7 +96,6 @@ public class QrScannerActivity extends Activity implements LifecycleOwner {
                 == PackageManager.PERMISSION_GRANTED) {
             startCamera();
         } else {
-            hintView.setText("需要相机权限才能扫码");
             requestPermissions(new String[]{Manifest.permission.CAMERA},
                     REQUEST_CAMERA_PERMISSION);
         }
@@ -154,18 +154,6 @@ public class QrScannerActivity extends Activity implements LifecycleOwner {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
 
-        hintView = new TextView(this);
-        hintView.setText("把二维码对准画面");
-        hintView.setTextColor(Color.BLACK);
-        hintView.setTextSize(16);
-        hintView.setGravity(Gravity.CENTER);
-        hintView.setBackgroundColor(0xCCFFFFFF);
-        hintView.setPadding(dp(16), dp(10), dp(16), dp(10));
-        FrameLayout.LayoutParams hintParams = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
-        root.addView(hintView, hintParams);
-
         messageView = new TextView(this);
         messageView.setTextColor(Color.WHITE);
         messageView.setTextSize(14);
@@ -180,14 +168,15 @@ public class QrScannerActivity extends Activity implements LifecycleOwner {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        messageParams.bottomMargin = dp(110);
+        messageParams.bottomMargin = dp(V0216Logic.QR_MESSAGE_BOTTOM_MARGIN_DP);
         root.addView(messageView, messageParams);
 
         LinearLayout bottomBar = new LinearLayout(this);
         bottomBar.setOrientation(LinearLayout.HORIZONTAL);
         bottomBar.setGravity(Gravity.CENTER);
-        bottomBar.setBackgroundColor(Color.WHITE);
-        bottomBar.setPadding(dp(16), dp(16), dp(16), dp(32));
+        // v0.2.16：按钮往上放、不贴底，底栏透明只留按钮
+        bottomBar.setBackgroundColor(Color.TRANSPARENT);
+        bottomBar.setPadding(dp(16), dp(16), dp(16), dp(16));
 
         galleryButton = makeButton("从相册选择");
         galleryButton.setOnClickListener(v -> pickFromGallery());
@@ -204,9 +193,12 @@ public class QrScannerActivity extends Activity implements LifecycleOwner {
         cancelParams.leftMargin = dp(16);
         bottomBar.addView(cancelButton, cancelParams);
 
-        root.addView(bottomBar, new FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams bottomParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        bottomParams.bottomMargin =
+                dp(V0216Logic.QR_BUTTON_BOTTOM_MARGIN_DP);
+        root.addView(bottomBar, bottomParams);
         return root;
     }
 
@@ -244,10 +236,9 @@ public class QrScannerActivity extends Activity implements LifecycleOwner {
         if (requestCode != REQUEST_CAMERA_PERMISSION) return;
         if (grantResults.length > 0
                 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            hintView.setText("把二维码对准画面");
             startCamera();
         } else {
-            hintView.setText("需要相机权限才能扫码，可从相册选择图片");
+            showMessage("需要相机权限才能扫码，可从相册选择图片");
         }
     }
 

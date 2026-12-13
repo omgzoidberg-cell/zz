@@ -228,8 +228,8 @@ def main():
                 "--java", f"{WORK}/gen",
                 "--min-sdk-version", "26",
                 "--target-sdk-version", "36",
-                "--version-code", "19",
-                "--version-name", "0.2.15",
+                "--version-code", "20",
+                "--version-name", "0.2.16",
                 "--auto-add-overlay"]
     if extra_packages:
         link_cmd += ["--extra-packages", extra_packages]
