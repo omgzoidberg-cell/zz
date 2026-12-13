@@ -5,7 +5,7 @@
 密码只从同目录密码文件读入环境变量传给 apksigner，绝不打印）。
 ZZ_SIGN=debug 仅供本地测试，产物为 ~/workspace/火狐-debug.apk，不可交付、
 无法覆盖正式版。"""
-import os, re, shutil, subprocess, sys, zipfile
+import os, re, shutil, struct, subprocess, sys, zipfile, zlib
 import xml.etree.ElementTree as ET
 
 HOME = os.path.expanduser("~")
@@ -321,13 +321,28 @@ public final class BuildConfig {
             app_classes += [os.path.join(root, fn) for fn in files if fn.endswith(".class")]
     with open(f"{WORK}/d8-inputs.txt", "w") as f:
         f.write("\n".join(app_classes + class_jars))
-    run([f"{BT}/d8", "--lib", ANDROID_JAR, "--min-api", "26",
+    # R8 只收缩不混淆（v0.2.22 瘦身：摇掉未用依赖类 + 去 debug 信息，
+    # keep 规则见 app/proguard-rules.pro，JNI/反射入口整包保留）
+    run([JAVA, "-cp", f"{BT}/lib/d8.jar", "com.android.tools.r8.R8",
+         "--release", "--lib", ANDROID_JAR, "--min-api", "26",
+         "--pg-conf", f"{PROJ}/app/proguard-rules.pro",
          "--output", f"{WORK}/dex", f"@{WORK}/d8-inputs.txt"])
 
-    # ---- 组装 APK：resources.apk + dex + assets/lib（.so 不压缩）
+    # ---- 瘦身：omni.ja 裁非中/英 locale 与断字字典；libtorrent strip
+    omni = f"{WORK}/apk-root/assets/omni.ja"
+    if os.path.exists(omni):
+        trim_omni(omni)
+    lt_so = f"{WORK}/apk-root/lib/arm64-v8a/libtorrent4j.so"
+    llvm_strip = (f"{HOME}/toolchain/android-sdk/ndk/28.0.13004108/"
+                  "toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip")
+    if os.path.exists(lt_so) and os.path.exists(llvm_strip):
+        run([llvm_strip, "--strip-all", lt_so])
+
+    # ---- 组装 APK：resources.apk + dex + assets/lib（ZIP 9 级压缩）
     unsigned = f"{WORK}/unsigned.apk"
     shutil.copy(f"{WORK}/resources.apk", unsigned)
-    with zipfile.ZipFile(unsigned, "a", zipfile.ZIP_DEFLATED) as z:
+    with zipfile.ZipFile(unsigned, "a", zipfile.ZIP_DEFLATED,
+                         compresslevel=9) as z:
         for fn in sorted(os.listdir(f"{WORK}/dex")):
             if fn.endswith(".dex"):
                 z.write(f"{WORK}/dex/{fn}", fn)
@@ -367,6 +382,126 @@ public final class BuildConfig {
             env_extra={"ZZ_KS_PASS": ks_pass})
     run([f"{BT}/apksigner", "verify", "--print-certs", out_apk])
     print("APK", out_apk, os.path.getsize(out_apk))
+
+def trim_omni(path):
+    """裁剪 omni.ja 非中/英 locale 与非英文断字字典（v0.2.22 瘦身约 4MB）。
+    保留 en-US/zh-CN/zh-TW，同步 chrome.manifest 与 multilocale.txt；
+    重建保持 Mozilla 优化布局（4 字节预加载边界+中央目录+EOCD+本地头+EOCD）。"""
+    """omni.ja 裁剪（见 trim_omni）：去掉非中/英 locale 与非英文断字字典，保持 Mozilla 优化布局
+    （4 字节预加载边界 + 中央目录 + EOCD + 本地头 + EOCD）。
+    保留 en-US/zh-CN/zh-TW，同步 chrome.manifest locale 行与 multilocale.txt。"""
+
+    KEEP_LOCALES = {"en-US", "zh-CN", "zh-TW"}
+
+    def parse(d):
+        # EOCD 在末尾，CD 在 offset 4
+        eocd = d.rfind(b"PK\x05\x06")
+        _, _, count, _, cd_size, cd_off, _ = struct.unpack("<HHHHIIH", d[eocd + 4:eocd + 22])
+        assert cd_off == 4, cd_off
+        header4 = struct.unpack("<I", d[:4])[0]
+        entries = []
+        pos = cd_off
+        for _ in range(count):
+            assert d[pos:pos + 4] == b"PK\x01\x02"
+            f = struct.unpack("<HHHHHHIIIHHHHHII", d[pos + 4:pos + 46])
+            nlen, elen, clen = f[9], f[10], f[11]
+            name = d[pos + 46:pos + 46 + nlen].decode()
+            extra = d[pos + 46 + nlen:pos + 46 + nlen + elen]
+            entries.append(dict(name=name, method=f[3], mtime=f[4], mdate=f[5],
+                                crc=f[6], csize=f[7], usize=f[8], extattr=f[14],
+                                localoff=f[15], extra=extra, version=f[1], madeby=f[0], flags=f[2]))
+            pos += 46 + nlen + elen + clen
+        assert pos == cd_off + cd_size
+        for e in entries:
+            off = e["localoff"]
+            assert d[off:off + 4] == b"PK\x03\x04"
+            lf = struct.unpack("<HHHHHIIIHH", d[off + 4:off + 30])
+            start = off + 30 + lf[8] + lf[9]
+            raw = d[start:start + e["csize"]]
+            e["data"] = zlib.decompress(raw, -15) if e["method"] == 8 else raw
+            assert len(e["data"]) == e["usize"], e["name"]
+            e["preload"] = off < header4
+        return entries
+
+    def keep(e):
+        n = e["name"]
+        if n.startswith("hyphenation/") and "hyph_en" not in n:
+            return False
+        m = re.match(r"chrome/([a-zA-Z-]+)/locale/", n)
+        if m and m.group(1) not in KEEP_LOCALES:
+            return False
+        if n.startswith("localization/"):
+            loc = n.split("/")[1]
+            if loc not in KEEP_LOCALES:
+                return False
+        return True
+
+    def edit(e):
+        if e["name"] == "chrome/chrome.manifest":
+            lines = e["data"].decode().splitlines(keepends=True)
+            out = []
+            for l in lines:
+                if l.startswith("locale "):
+                    parts = l.split()
+                    if len(parts) >= 3 and parts[2] not in KEEP_LOCALES:
+                        continue
+                out.append(l)
+            e["data"] = "".join(out).encode()
+        elif e["name"] == "res/multilocale.txt":
+            e["data"] = b"zh-CN,zh-TW,en-US\n"
+
+    def rebuild(entries):
+        # 按原本地头顺序（预加载顺序）排列
+        entries = sorted(entries, key=lambda e: e["localoff"])
+        for e in entries:
+            edit(e)
+            if e["method"] == 8:
+                co = zlib.compressobj(9, zlib.DEFLATED, -15)
+                e["cdata"] = co.compress(e["data"]) + co.flush()
+            else:
+                e["cdata"] = e["data"]
+            e["crc"] = zlib.crc32(e["data"])
+            e["usize"] = len(e["data"])
+            e["csize"] = len(e["cdata"])
+        # 先算 CD 大小，再定本地头偏移
+        cd_size = sum(46 + len(e["name"].encode()) + len(e["extra"]) for e in entries)
+        locals_start = 4 + cd_size + 22
+        off = locals_start
+        for e in entries:
+            e["new_localoff"] = off
+            off += 30 + len(e["name"].encode()) + len(e["cdata"])
+        # 预加载边界 = 第一个非预加载保留条目的偏移（无则文件尾前 EOCD 处）
+        boundary = next((e["new_localoff"] for e in entries if not e["preload"]), off)
+        out = bytearray()
+        out += struct.pack("<I", boundary)
+        for e in entries:  # 中央目录
+            name = e["name"].encode()
+            out += b"PK\x01\x02" + struct.pack(
+                "<HHHHHHIIIHHHHHII",
+                e["madeby"], e["version"], e["flags"], e["method"], e["mtime"], e["mdate"],
+                e["crc"], e["csize"], e["usize"], len(name), len(e["extra"]), 0,
+                0, 0, e["extattr"], e["new_localoff"]) + name + e["extra"]
+        assert len(out) == 4 + cd_size
+        eocd = b"PK\x05\x06" + struct.pack("<HHHHIIH", 0, 0, len(entries),
+                                           len(entries), cd_size, 4, 0)
+        out += eocd
+        for e in entries:  # 本地头
+            name = e["name"].encode()
+            assert len(out) == e["new_localoff"]
+            out += b"PK\x03\x04" + struct.pack(
+                "<HHHHHIIIHH", 20, e["flags"], e["method"], e["mtime"], e["mdate"],
+                e["crc"], e["csize"], e["usize"], len(name), 0) + name + e["cdata"]
+        out += eocd
+        return bytes(out)
+    d = open(path, "rb").read()
+    entries = parse(d)
+    kept = [e for e in entries if keep(e)]
+    out = rebuild(kept)
+    assert len(parse(out)) == len(kept), "omni.ja 裁剪后重解析失败"
+    with open(path, "wb") as f:
+        f.write(out)
+    print(f"omni.ja {len(d)} -> {len(out)} entries {len(entries)} -> {len(kept)}")
+
 
 def manual_merge_manifest(out, lib_manifests):
     """manifest-merger 不可用时的兜底：把库 manifest 的 application 子元素并入主 manifest。"""

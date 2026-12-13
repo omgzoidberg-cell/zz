@@ -1,0 +1,31 @@
+# zz R8 规则（v0.2.22 瘦身）：只收缩不混淆不优化，
+# JNI/反射入口整包保留，只摇掉未用依赖类（guava/core 等）。
+-dontobfuscate
+-dontoptimize
+-ignorewarnings
+-keep class com.diga.** { *; }
+-keep class org.mozilla.** { *; }
+-keep class org.libtorrent4j.** { *; }
+-keep class io.nekohasekai.** { *; }
+-keep class org.webrtc.** { *; }
+-keep class androidx.media3.** { *; }
+-keep class androidx.camera.** { *; }
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.** { *; }
+-keep class androidx.startup.** { *; }
+-keep class androidx.profileinstaller.** { *; }
+-keep class org.yaml.** { *; }
+-keep class androidx.lifecycle.** { *; }
+-keep class androidx.savedstate.** { *; }
+-keep class androidx.exifinterface.** { *; }
+-keep class kotlinx.coroutines.android.AndroidDispatcherFactory { *; }
+-keep class kotlinx.coroutines.internal.MainDispatcherFactory { *; }
+-keep class kotlinx.coroutines.CoroutineExceptionHandler { *; }
+-keep class androidx.collection.** { *; }
+-keep class androidx.arch.core.** { *; }
+-keep class * extends android.app.Activity { *; }
+-keep class * extends android.app.Service { *; }
+-keep class * extends android.content.BroadcastReceiver { *; }
+-keep class * extends android.content.ContentProvider { *; }
+-keep class * extends android.app.Application { *; }
+-keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations,AnnotationDefault
