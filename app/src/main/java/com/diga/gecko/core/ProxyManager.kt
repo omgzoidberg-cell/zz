@@ -226,16 +226,11 @@ class ProxyManager(private val context: Context) {
         port
     }
 
-    /** v0.2.22 BT 走节点专用入站端口（固定随机，与 mixed 分开）。 */
-    val btPort: Int = run {
-        var port = prefs.getInt("btPort", -1)
-        if (port <= 0 || port == mixedPort) {
-            do {
-                port = (20000..45000).random()
-            } while (port == mixedPort)
-            prefs.edit().putInt("btPort", port).apply()
+    init {
+        // v0.2.25 去 BT：清掉旧版 BT 入站端口残留
+        if (prefs.contains("btPort")) {
+            prefs.edit().remove("btPort").apply()
         }
-        port
     }
 
     @Volatile
@@ -852,7 +847,7 @@ class ProxyManager(private val context: Context) {
         }
         CoreController.start(
             context, browserConfig, systemConfig,
-            fixedPort = mixedPort, btPort = btPort,
+            fixedPort = mixedPort,
         )
         // 新配置生效：旧健康结论（可能属于旧节点）作废，
         // UI 随后自动测速会重新判定

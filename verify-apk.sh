@@ -18,11 +18,21 @@ with zipfile.ZipFile(apk) as z:
     homes = [n for n in dex if b'Lcom/diga/gecko/MainActivity;' in z.read(n)]
     assert len(homes) == 1, f"应用代码 dex 数 {homes}"
     app = z.read(homes[0])
-    for s in ['network.proxy.socks', 'network.proxy.socks_remote_dns', '仅浏览器', '全局系统', '订阅自动更新', '节点不通', '浏览器代理连接通知', '添加磁力链接', '走节点', '直连', '打开方式', '复制链接', '点按打开 GitHub 下载新版', 'github.com/omgzoidberg-cell/zz/releases', 'syncIncognitoSecure', 'setPermissionDelegate', 'dns.alidns.com', 'doh.pub', 'evaluate', 'sniff', 'network.proxy.failover_direct', '0.2.23', '下载不完整', '自动模式还缺', '源文件已变化', '网页缓存上限 300MB', '[resume]', 'requestNewSurface', 'finishShortcutDrag', '主页壁纸', '关闭标签', '新建标签', '安全连接', '壁纸', '缓存占用', 'browser.cache.disk.capacity', 'wallpaper', '[wallpaper]', '[cache]', 'solidSwitchTrack', 'copyUploadsThenConfirm', 'upload-cache', '上传自测', '[upload]', 'maybeAutoMeasureLatency', '链式代理', '国内节点做前置', 'muse.ai', 'getPullRefreshEnabled', '重连内核', '节点详情', '重连成功', '深色模式', '清除日志', '取消下载', 'vpn', '未连接', '添加到主页', '扫码导入节点', '本地节点', '已在主页', '这不是节点链接', '已连接', '文字大小', '删除', '下拉刷新', '松开刷新', '[media]', '[window]', '本站文字大小', '跟随全局', 'zz',
+    for s in ['network.proxy.socks', 'network.proxy.socks_remote_dns', '仅浏览器', '全局系统', '订阅自动更新', '节点不通', '浏览器代理连接通知', '直连', '打开方式', '复制链接', '点按打开 GitHub 下载新版', 'github.com/omgzoidberg-cell/zz/releases', 'syncIncognitoSecure', 'setPermissionDelegate', 'dns.alidns.com', 'doh.pub', 'evaluate', 'sniff', 'network.proxy.failover_direct', '0.2.25', '下载不完整', '自动模式还缺', '源文件已变化', '网页缓存上限 300MB', '[resume]', 'requestNewSurface', 'finishShortcutDrag', '主页壁纸', '关闭标签', '新建标签', '安全连接', '壁纸', '缓存占用', 'browser.cache.disk.capacity', 'wallpaper', '[wallpaper]', '[cache]', 'solidSwitchTrack', 'copyUploadsThenConfirm', 'upload-cache', '上传自测', '[upload]', 'maybeAutoMeasureLatency', '链式代理', '国内节点做前置', 'muse.ai', 'getPullRefreshEnabled', '重连内核', '节点详情', '重连成功', '深色模式', '清除日志', '取消下载', 'vpn', '未连接', '添加到主页', '扫码导入节点', '本地节点', '已在主页', '这不是节点链接', '已连接', '文字大小', '删除', '下拉刷新', '松开刷新', '[media]', '[window]', '本站文字大小', '跟随全局', 'zz',
               '上次崩溃堆栈', '出错了（没有闪退）', '允许翻译的网站',
               '下载列表', '广告/跟踪拦截', '浏览器标识', '添加订阅',
               '无痕标签', 'diga-bridge']:
         assert s.encode() in app, f"缺关键字符串 {s}"
+    # v0.2.25 去 BT：包内不得再有 libtorrent .so/类与 BT 入口字符串
+    assert not any('torrent' in n.lower() for n in names), \
+        f"包内仍有 torrent 文件 {[n for n in names if 'torrent' in n.lower()]}"
+    for n in dex:
+        blob = z.read(n)
+        for s in ['libtorrent', '添加磁力链接', '添加种子文件', 'bt-in',
+                  'Lcom/diga/gecko/BtService;',
+                  'Lcom/diga/gecko/core/BtManager;',
+                  'Lcom/diga/gecko/core/V0222Logic;']:
+            assert s.encode() not in blob, f"{n} 仍含 BT 残留 {s}"
     sos = [n for n in names if n.endswith('.so')]
     assert any('libxul' in n for n in sos), "缺 Gecko libxul"
     assert any('libbox' in n or 'libgojni' in n for n in sos), f"缺 libbox {sos}"

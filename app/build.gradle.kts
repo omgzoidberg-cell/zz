@@ -10,8 +10,8 @@ android {
         applicationId = "com.diga.gecko"
         minSdk = 26
         targetSdk = 36
-        versionCode = 27
-        versionName = "0.2.23"
+        versionCode = 29
+        versionName = "0.2.25"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -67,9 +67,6 @@ dependencies {
     implementation("org.mozilla.geckoview:geckoview-arm64-v8a:162.0.20261204170453")
     implementation("androidx.core:core-ktx:1.19.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
-    // v0.2.22 BT/磁力：libtorrent4j（MIT，底层 libtorrent BSD）
-    implementation("org.libtorrent4j:libtorrent4j:2.1.0-39")
-    implementation("org.libtorrent4j:libtorrent4j-android-arm64:2.1.0-39")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
 }

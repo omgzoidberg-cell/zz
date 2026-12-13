@@ -32,7 +32,6 @@ class V0223LogicTest {
             "com.google.android.datatransport.**",
             "com.google.android.odml.**",
             "org.mozilla.**",
-            "org.libtorrent4j.**",
             "io.nekohasekai.**",
             "androidx.startup.**",
             "androidx.profileinstaller.**",
@@ -61,12 +60,12 @@ class V0223LogicTest {
     fun versionBumped() {
         val main = src(
             "app/src/main/java/com/diga/gecko/MainActivity.java")
-        assertTrue(main.contains("VERSION = \"0.2.23\""))
+        assertTrue(main.contains("VERSION = \"0.2.25\""))
         val gradle = src("app/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 27"))
-        assertTrue(gradle.contains("versionName = \"0.2.23\""))
+        assertTrue(gradle.contains("versionCode = 29"))
+        assertTrue(gradle.contains("versionName = \"0.2.25\""))
         val manual = src("manual-build.py")
-        assertTrue(manual.contains("\"--version-name\", \"0.2.23\""))
-        assertTrue(manual.contains("\"--version-code\", \"27\""))
+        assertTrue(manual.contains("\"--version-name\", \"0.2.25\""))
+        assertTrue(manual.contains("\"--version-code\", \"29\""))
     }
 }

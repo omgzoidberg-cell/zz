@@ -352,7 +352,7 @@ class V0211LogicTest {
                 "workspace/diga-gecko/app/src/main/java/com/diga/gecko/" +
                     "MainActivity.java"),
         ).firstOrNull { it.exists() }?.readText() ?: return
-        assertTrue(main.contains("VERSION = \"0.2.23\""))
+        assertTrue(main.contains("VERSION = \"0.2.25\""))
         // v0.2.20 混合式：状态卡总开关+范围三段，底部三列去掉
         assertTrue(main.contains("buildStatusCard"))
         assertTrue(main.contains("buildScopeSegments"))

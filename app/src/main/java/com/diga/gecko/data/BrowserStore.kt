@@ -153,10 +153,6 @@ class BrowserStore(private val file: File) {
                                     "lastModified",
                                     d.lastModified ?: JSONObject.NULL,
                                 )
-                                put("kind", d.kind)
-                                put("btRoute", d.btRoute)
-                                put("infoHash", d.infoHash ?: JSONObject.NULL)
-                                put("saveDir", d.saveDir ?: JSONObject.NULL)
                             },
                         )
                     }
@@ -332,6 +328,10 @@ class BrowserStore(private val file: File) {
                 val id = obj.optString("id")
                 val url = obj.optString("url")
                 if (id.isBlank() || url.isBlank()) continue
+                // v0.2.25 去 BT：旧版 BT/磁力任务直接丢弃，
+                // kind/btRoute/infoHash/saveDir 旧字段一律忽略，
+                // 下次 save 不再写回；普通下载不受影响
+                if (obj.optString("kind") == "BT") continue
                 val status = obj.optString("status")
                 add(
                     DownloadRecord(
@@ -349,14 +349,6 @@ class BrowserStore(private val file: File) {
                         error = obj.optString("error").takeIf { it.isNotBlank() },
                         etag = obj.optString("etag").takeIf { it.isNotBlank() },
                         lastModified = obj.optString("lastModified")
-                            .takeIf { it.isNotBlank() },
-                        kind = obj.optString("kind")
-                            .takeIf { it == "BT" } ?: "HTTP",
-                        btRoute = obj.optString("btRoute")
-                            .takeIf { it == "DIRECT" } ?: "NODE",
-                        infoHash = obj.optString("infoHash")
-                            .takeIf { it.isNotBlank() },
-                        saveDir = obj.optString("saveDir")
                             .takeIf { it.isNotBlank() },
                     ),
                 )
@@ -411,7 +403,6 @@ class BrowserStore(private val file: File) {
             DownloadRecord.STATUS_DONE,
             DownloadRecord.STATUS_FAILED,
             DownloadRecord.STATUS_PAUSED,
-            DownloadRecord.STATUS_SEEDING,
         )
     }
 }

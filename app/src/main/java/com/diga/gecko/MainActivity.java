@@ -25,7 +25,6 @@ import android.net.Uri;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -99,9 +98,7 @@ import com.diga.gecko.core.V0216Logic;
 import com.diga.gecko.core.V0217Logic;
 import com.diga.gecko.core.V0218Logic;
 import com.diga.gecko.core.V0220Logic;
-import com.diga.gecko.core.BtManager;
 import com.diga.gecko.core.V0221Logic;
-import com.diga.gecko.core.V0222Logic;
 import com.diga.gecko.core.CoreController;
 import com.diga.gecko.data.Bookmark;
 import com.diga.gecko.data.BrowserDataLogic;
@@ -179,15 +176,13 @@ public class MainActivity extends Activity {
     private static final int REQ_IMPORT_BOOKMARKS = 50;
     private static final int REQ_WEB_PERM = 51;
     private static final int REQ_NOTIFY = 52;
-    private static final int REQ_TORRENT = 53;
     /** 设置版本号行点按打开的 GitHub Releases（下载新版）。 */
     static final String GITHUB_RELEASES_URL =
             "https://github.com/omgzoidberg-cell/zz/releases";
     private static final String HOME = "https://www.google.com/";
-    private static final String VERSION = "0.2.23";
+    private static final String VERSION = "0.2.25";
 
     private ProxyManager proxy;
-    private final BtManager btManager = new BtManager();
     private BrowserStore browserStore;
     // v0.2.17 数据防丢：保存串行队列+合并最新快照，
     // 不再每存一次起一线程乱序写盘
@@ -412,7 +407,6 @@ public class MainActivity extends Activity {
         applyCoreThen(() -> {
             initGecko();
             handleViewIntent(getIntent());
-            restoreBtTasks();
         });
         maybeAutoUpdateSubscriptions();
         // v0.2.14：启动后台维护缓存（淘汰/清残留）+ 壁纸每日更新，
@@ -433,10 +427,6 @@ public class MainActivity extends Activity {
         // v0.2.21 点状态栏连接通知进代理页
         if (intent.getBooleanExtra(V0221Logic.EXTRA_OPEN_PROXY, false)) {
             showProxyPage();
-            return;
-        }
-        if (intent.getBooleanExtra(BtService.EXTRA_OPEN_DOWNLOADS, false)) {
-            showDownloadsPage();
             return;
         }
         if (runtime == null) return;
@@ -608,12 +598,6 @@ public class MainActivity extends Activity {
             settings = state.getSettings();
             downloads.clear();
             for (DownloadRecord d : state.getDownloads()) {
-                if ("BT".equals(d.getKind())) {
-                    // BT 任务原样恢复，引擎在 restoreBtTasks 重新加入；
-                    // 运行中的重启后继续下（校验已有文件）
-                    downloads.add(d);
-                    continue;
-                }
                 // v0.2.13：遗留 RUNNING 有 partial 部分 -> 已暂停可
                 // 继续（点按 Range 续传）；一点没下到 -> 失败已中断。
                 // PAUSED 原样恢复显示。
@@ -658,8 +642,7 @@ public class MainActivity extends Activity {
         return new DownloadRecord(d.getId(), d.getFileName(), d.getUrl(),
                 d.getTotalBytes(), downloaded, status, d.getCreatedAt(),
                 localUri != null ? localUri : d.getLocalUri(), d.getMimeType(),
-                error, speed, d.getEtag(), d.getLastModified(),
-                d.getKind(), d.getBtRoute(), d.getInfoHash(), d.getSaveDir());
+                error, speed, d.getEtag(), d.getLastModified());
     }
 
     private BrowserSettings copySettings(Boolean adBlockEnabled, Long adBlockCount,
@@ -1134,12 +1117,6 @@ public class MainActivity extends Activity {
                     String uri = request.uri;
                     // v0.2.13：只放行自家缓存里的上传自测页 file://，
                     // 其他 file:// 仍按外部链接拦截
-                    // v0.2.22 网页磁力链接直接接住添加 BT 任务
-                    if (uri != null && uri.startsWith("magnet:")) {
-                        handler.post(() -> chooseBtRoute(
-                                route -> addMagnetTask(uri, route)));
-                        return GeckoResult.fromValue(AllowOrDeny.DENY);
-                    }
                     boolean ownTestPage = uri != null
                             && uri.startsWith("file://")
                             && uri.contains("/upload-test.html");
@@ -4054,11 +4031,6 @@ public class MainActivity extends Activity {
 
     private void showDownloadsPage() {
         openListPage("downloads", "下载");
-        // v0.2.22 BT 入口
-        viaRow("添加磁力链接", "粘贴 magnet: 链接，可选走节点/直连",
-                null, v -> addMagnetDialog());
-        viaRow("添加种子文件", "选择本地 .torrent 文件",
-                null, v -> pickTorrentFile());
         if (downloads.isEmpty()) {
             listContent.addView(label("还没有下载", 14, mutedColor()));
             return;
@@ -4068,9 +4040,8 @@ public class MainActivity extends Activity {
         for (String section : V0221Logic.INSTANCE.getDOWNLOAD_SECTIONS()) {
             boolean any = false;
             for (DownloadRecord d : new ArrayList<>(downloads)) {
-                String dSection = isBt(d)
-                        ? V0222Logic.INSTANCE.btSection(d.getStatus())
-                        : V0221Logic.INSTANCE.downloadSection(d.getStatus());
+                String dSection = V0221Logic.INSTANCE
+                        .downloadSection(d.getStatus());
                 if (!section.equals(dSection)) {
                     continue;
                 }
@@ -4085,70 +4056,6 @@ public class MainActivity extends Activity {
 
     private void addDownloadRow(DownloadRecord d) {
         String subtitle;
-        if (isBt(d)) {
-            String state = V0222Logic.INSTANCE.btStateLabel(
-                    d.getStatus(), 0);
-            if ("RUNNING".equals(d.getStatus())) {
-                subtitle = V0222Logic.INSTANCE.routeLabel(d.getBtRoute())
-                        + " · " + DownloadSpeedLogic.INSTANCE
-                        .progressLabel(d.getDownloadedBytes(),
-                                d.getTotalBytes(),
-                                d.getSpeedBytesPerSec());
-            } else if ("SEEDING".equals(d.getStatus())) {
-                subtitle = V0222Logic.INSTANCE.routeLabel(d.getBtRoute())
-                        + " · 做种中 · " + DownloadSpeedLogic.INSTANCE
-                        .formatBytes(d.getDownloadedBytes());
-            } else if ("FAILED".equals(d.getStatus())) {
-                subtitle = V0222Logic.INSTANCE.routeLabel(d.getBtRoute())
-                        + " · 失败"
-                        + (d.getError() != null ? " · " + d.getError() : "");
-            } else {
-                subtitle = V0222Logic.INSTANCE.routeLabel(d.getBtRoute())
-                        + " · " + state + " · "
-                        + DownloadSpeedLogic.INSTANCE.formatBytes(
-                                d.getDownloadedBytes());
-            }
-            TextView btTitle = viaRow(d.getFileName(), subtitle, "⋯",
-                    v -> onBtTap(d));
-            View btRow = (View) btTitle.getParent().getParent();
-            btRow.setOnLongClickListener(v -> {
-                showBtMenu(d);
-                return true;
-            });
-            if (btRow instanceof ViewGroup) {
-                ViewGroup g = (ViewGroup) btRow;
-                for (int i = 0; i < g.getChildCount(); i++) {
-                    View child = g.getChildAt(i);
-                    child.setOnClickListener(v -> onBtTap(d));
-                    child.setOnLongClickListener(v -> {
-                        showBtMenu(d);
-                        return true;
-                    });
-                    if (child instanceof TextView && "⋯".equals(
-                            ((TextView) child).getText().toString())) {
-                        child.setPadding(dp(12), dp(8), dp(4), dp(8));
-                        child.setOnClickListener(v -> showBtMenu(d));
-                    }
-                }
-            }
-            if ("RUNNING".equals(d.getStatus())
-                    || "PAUSED".equals(d.getStatus())) {
-                ProgressBar bar = new ProgressBar(this, null,
-                        android.R.attr.progressBarStyleHorizontal);
-                int percent = V0221Logic.INSTANCE.progressPercent(
-                        d.getDownloadedBytes(), d.getTotalBytes());
-                bar.setMax(100);
-                if (percent < 0) bar.setIndeterminate(true);
-                else bar.setProgress(percent);
-                LinearLayout.LayoutParams lp =
-                        new LinearLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT, dp(3));
-                lp.setMargins(dp(16), 0, dp(16), dp(6));
-                bar.setLayoutParams(lp);
-                listContent.addView(bar);
-            }
-            return;
-        }
         if ("RUNNING".equals(d.getStatus())) {
             subtitle = DownloadSpeedLogic.INSTANCE.progressLabel(
                     d.getDownloadedBytes(), d.getTotalBytes(),
@@ -4374,12 +4281,6 @@ public class MainActivity extends Activity {
     }
 
     private void openDownloadedFile(DownloadRecord d, boolean chooser) {
-        if (d.getFileName() != null
-                && d.getFileName().toLowerCase().endsWith(".torrent")
-                && d.getLocalUri() != null) {
-            addTorrentFromUri(Uri.parse(d.getLocalUri()));
-            return;
-        }
         if (d.getLocalUri() == null) {
             toast("文件不存在，可能已被删除");
             return;
@@ -4468,549 +4369,6 @@ public class MainActivity extends Activity {
             }
             lastDownloadPersistMs = System.currentTimeMillis();
         });
-    }
-
-    // ------------------------------------------------------------ BT/磁力下载
-
-    /**
-     * v0.2.22 BT/磁力：每任务可选走节点（默认，保护真实 IP）/
-     * 直连（明确提示 IP 暴露）。走节点经 bt-in 入站强制走当前
-     * 节点，代理未开时守卫暂停并提示，绝不自动降级直连。
-     */
-    private boolean isBt(DownloadRecord d) {
-        return "BT".equals(d.getKind());
-    }
-
-    private File btSaveDir() {
-        File base = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-        if (base == null) base = new File(getFilesDir(), "Download");
-        return new File(base, "zz-bt");
-    }
-
-    private File btTorrentDir() {
-        return new File(getFilesDir(), "bt");
-    }
-
-    private boolean btCoreStarted() {
-        return "已连接".equals(proxyStatusText())
-                || proxy.getScope() == ProxyScope.SYSTEM;
-    }
-
-    /** 走节点守卫同步：代理关/未连接时暂停走节点任务。 */
-    private void syncBtGuard() {
-        String block = V0222Logic.INSTANCE.nodeRouteBlockReason(
-                proxy.getScope(), btCoreStarted());
-        btManager.setNodeGuardBlocked(block != null);
-    }
-
-    private void addMagnetDialog() {
-        EditText input = new EditText(this);
-        input.setHint("粘贴 magnet: 磁力链接");
-        input.setSingleLine(false);
-        try {
-            ClipboardManager cm = (ClipboardManager)
-                    getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null && cm.hasPrimaryClip()
-                    && cm.getPrimaryClip().getItemCount() > 0) {
-                CharSequence clip = cm.getPrimaryClip()
-                        .getItemAt(0).getText();
-                if (clip != null
-                        && V0222Logic.INSTANCE.isMagnet(clip.toString())) {
-                    input.setText(clip.toString().trim());
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        dialogBuilder()
-                .setTitle("添加磁力链接")
-                .setView(input)
-                .setPositiveButton("添加", (dlg, which) ->
-                        chooseBtRoute(route -> addMagnetTask(
-                                input.getText().toString(), route)))
-                .setNegativeButton("取消", null)
-                .show();
-    }
-
-    /** 线路选择：默认走节点；选直连先弹 IP 暴露警告确认。 */
-    private void chooseBtRoute(java.util.function.Consumer<String> action) {
-        dialogBuilder()
-                .setTitle("下载线路")
-                .setItems(new String[]{"走节点（保护真实 IP）", "直连"},
-                        (dlg, which) -> {
-                            if (which == 0) {
-                                action.accept(V0222Logic.ROUTE_NODE);
-                            } else {
-                                dialogBuilder()
-                                        .setTitle("直连下载")
-                                        .setMessage(
-                                                V0222Logic.DIRECT_WARNING)
-                                        .setPositiveButton("确定直连",
-                                                (d2, w2) -> action.accept(
-                                                        V0222Logic.ROUTE_DIRECT))
-                                        .setNegativeButton("取消", null)
-                                        .show();
-                            }
-                        })
-                .show();
-    }
-
-    private void addMagnetTask(String magnetUri, String route) {
-        V0222Logic.Magnet magnet =
-                V0222Logic.INSTANCE.parseMagnet(magnetUri);
-        if (magnet == null) {
-            toast("不是有效的磁力链接");
-            return;
-        }
-        if (V0222Logic.ROUTE_NODE.equals(route)) {
-            String block = V0222Logic.INSTANCE.nodeRouteBlockReason(
-                    proxy.getScope(), btCoreStarted());
-            if (block != null) {
-                toast(block);
-                return;
-            }
-        }
-        String id = "bt-" + magnet.getInfoHash();
-        for (DownloadRecord d : downloads) {
-            if (d.getId().equals(id)) {
-                toast("这个任务已经在下载列表里");
-                showDownloadsPage();
-                return;
-            }
-        }
-        DownloadRecord record = new DownloadRecord(id,
-                V0222Logic.INSTANCE.magnetDisplayName(magnet),
-                magnetUri.trim(), -1, 0, "RUNNING",
-                System.currentTimeMillis(), null,
-                "application/x-bittorrent", null, 0, null, null,
-                "BT", route, magnet.getInfoHash(),
-                btSaveDir().getAbsolutePath());
-        upsertDownload(record);
-        String error = btManager.addMagnet(magnetUri.trim(),
-                magnet.getInfoHash(), btSaveDir(), route,
-                proxy.getBtPort(), false);
-        if (error != null) {
-            upsertDownload(copyDownload(record, "FAILED", 0, null,
-                    error, 0));
-            toast(error);
-        } else {
-            toast("已添加 BT 任务（"
-                    + V0222Logic.INSTANCE.routeLabel(route) + "）");
-            syncBtService();
-        }
-        showDownloadsPage();
-    }
-
-    private void pickTorrentFile() {
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("*/*");
-        try {
-            startActivityForResult(intent, REQ_TORRENT);
-        } catch (Exception e) {
-            toast("打不开文件选择");
-        }
-    }
-
-    /** 本地/已下载种子文件添加：先复制到 bt 目录留存（重启恢复用）。 */
-    private void addTorrentFromUri(Uri uri) {
-        new Thread(() -> {
-            try {
-                File dir = btTorrentDir();
-                if (!dir.exists()) dir.mkdirs();
-                File tmp = new File(dir, "incoming-"
-                        + System.currentTimeMillis() + ".torrent");
-                try (InputStream in = getContentResolver()
-                        .openInputStream(uri);
-                     java.io.FileOutputStream out =
-                             new java.io.FileOutputStream(tmp)) {
-                    if (in == null) throw new java.io.IOException("读不到文件");
-                    byte[] buf = new byte[8192];
-                    int n;
-                    long total = 0;
-                    while ((n = in.read(buf)) > 0) {
-                        total += n;
-                        if (total > 20 * 1024 * 1024) {
-                            throw new java.io.IOException("种子文件太大");
-                        }
-                        out.write(buf, 0, n);
-                    }
-                }
-                String[] err = new String[1];
-                String[] peek = BtManager.peekTorrentFile(tmp, err);
-                if (peek == null) {
-                    tmp.delete();
-                    handler.post(() -> toast(err[0]));
-                    return;
-                }
-                File kept = new File(dir, peek[0] + ".torrent");
-                if (!tmp.renameTo(kept)) {
-                    java.nio.file.Files.copy(tmp.toPath(), kept.toPath(),
-                            java.nio.file.StandardCopyOption
-                                    .REPLACE_EXISTING);
-                    tmp.delete();
-                }
-                handler.post(() -> chooseBtRoute(
-                        route -> addTorrentTask(kept, peek, route)));
-            } catch (Exception e) {
-                handler.post(() -> toast("种子文件添加失败："
-                        + e.getMessage()));
-            }
-        }, "bt-torrent-copy").start();
-    }
-
-    private void addTorrentTask(File torrentFile, String[] peek,
-                                String route) {
-        if (V0222Logic.ROUTE_NODE.equals(route)) {
-            String block = V0222Logic.INSTANCE.nodeRouteBlockReason(
-                    proxy.getScope(), btCoreStarted());
-            if (block != null) {
-                toast(block);
-                return;
-            }
-        }
-        String infoHash = peek[0];
-        String id = "bt-" + infoHash;
-        for (DownloadRecord d : downloads) {
-            if (d.getId().equals(id)) {
-                toast("这个任务已经在下载列表里");
-                showDownloadsPage();
-                return;
-            }
-        }
-        long total = -1;
-        try { total = Long.parseLong(peek[2]); } catch (Exception ignored) { }
-        String magnetUri = "magnet:?xt=urn:btih:" + infoHash;
-        DownloadRecord record = new DownloadRecord(id, peek[1],
-                magnetUri, total, 0, "RUNNING",
-                System.currentTimeMillis(), null,
-                "application/x-bittorrent", null, 0, null, null,
-                "BT", route, infoHash,
-                btSaveDir().getAbsolutePath());
-        upsertDownload(record);
-        String[] err = new String[1];
-        String[] added = btManager.addTorrentFile(torrentFile,
-                btSaveDir(), route, proxy.getBtPort(), false, err);
-        if (added == null) {
-            upsertDownload(copyDownload(record, "FAILED", 0, null,
-                    err[0], 0));
-            toast(err[0]);
-        } else {
-            toast("已添加 BT 任务（"
-                    + V0222Logic.INSTANCE.routeLabel(route) + "）");
-            syncBtService();
-        }
-        showDownloadsPage();
-    }
-
-    /** 启动恢复 BT 任务：运行/做种重新加入，暂停的加入后暂停。 */
-    private void restoreBtTasks() {
-        btManager.setListener(snapshot -> handler.post(() -> {
-            for (DownloadRecord d : new ArrayList<>(downloads)) {
-                if (!isBt(d) || !snapshot.infoHash.equals(
-                        d.getInfoHash())) {
-                    continue;
-                }
-                String name = snapshot.name != null
-                        && !snapshot.name.isEmpty()
-                        && snapshot.hasMetadata
-                        ? snapshot.name : d.getFileName();
-                long total = snapshot.totalBytes > 0
-                        ? snapshot.totalBytes : d.getTotalBytes();
-                DownloadRecord updated = new DownloadRecord(
-                        d.getId(), name, d.getUrl(), total,
-                        snapshot.doneBytes, snapshot.recordStatus,
-                        d.getCreatedAt(), d.getLocalUri(), d.getMimeType(),
-                        snapshot.error, snapshot.speedBytesPerSec,
-                        d.getEtag(), d.getLastModified(), d.getKind(),
-                        d.getBtRoute(), d.getInfoHash(), d.getSaveDir());
-                upsertDownload(updated);
-                syncBtService();
-                break;
-            }
-        }));
-        for (DownloadRecord d : new ArrayList<>(downloads)) {
-            if (!isBt(d) || d.getInfoHash() == null) continue;
-            if (btManager.hasTask(d.getInfoHash())) continue;
-            boolean paused = "PAUSED".equals(d.getStatus())
-                    || "FAILED".equals(d.getStatus())
-                    || "DONE".equals(d.getStatus());
-            File saveDir = d.getSaveDir() != null
-                    ? new File(d.getSaveDir()) : btSaveDir();
-            File torrentFile = new File(btTorrentDir(),
-                    d.getInfoHash() + ".torrent");
-            if (torrentFile.exists()) {
-                String[] err = new String[1];
-                btManager.addTorrentFile(torrentFile, saveDir,
-                        d.getBtRoute(), proxy.getBtPort(), paused, err);
-            } else {
-                btManager.addMagnet(d.getUrl(), d.getInfoHash(), saveDir,
-                        d.getBtRoute(), proxy.getBtPort(), paused);
-            }
-        }
-        syncBtGuard();
-        syncBtService();
-    }
-
-    /** BT 前台服务同步：有运行/做种任务才常驻通知保活。 */
-    private void syncBtService() {
-        String text = null;
-        for (DownloadRecord d : downloads) {
-            if (isBt(d) && ("RUNNING".equals(d.getStatus())
-                    || "SEEDING".equals(d.getStatus()))) {
-                text = d.getFileName() + " · "
-                        + V0222Logic.INSTANCE.routeLabel(d.getBtRoute())
-                        + " · " + DownloadSpeedLogic.INSTANCE
-                        .formatBytes(d.getSpeedBytesPerSec()) + "/s";
-                break;
-            }
-        }
-        if (text != null) BtService.start(this, text);
-        else BtService.stop(this);
-    }
-
-    private void onBtTap(DownloadRecord d) {
-        switch (d.getStatus()) {
-            case "RUNNING":
-                btManager.pause(d.getInfoHash());
-                upsertDownload(copyDownload(d, "PAUSED",
-                        d.getDownloadedBytes(), null, null, 0));
-                toast("已暂停");
-                break;
-            case "PAUSED":
-            case "FAILED":
-                if (V0222Logic.ROUTE_NODE.equals(d.getBtRoute())) {
-                    String block = V0222Logic.INSTANCE
-                            .nodeRouteBlockReason(proxy.getScope(),
-                                    btCoreStarted());
-                    if (block != null) {
-                        toast(block);
-                        return;
-                    }
-                }
-                if (!btManager.hasTask(d.getInfoHash())) {
-                    restoreBtTasks();
-                }
-                btManager.resume(d.getInfoHash());
-                upsertDownload(copyDownload(d, "RUNNING",
-                        d.getDownloadedBytes(), null, null, 0));
-                toast("继续下载");
-                break;
-            case "SEEDING":
-            case "DONE":
-                openBtFiles(d);
-                break;
-            default:
-                showBtMenu(d);
-        }
-        syncBtService();
-    }
-
-    private void showBtMenu(DownloadRecord d) {
-        java.util.List<String> items = new ArrayList<>(
-                V0222Logic.INSTANCE.btMenuActions(
-                        d.getStatus(), d.getBtRoute()));
-        dialogBuilder()
-                .setTitle(d.getFileName() + "（"
-                        + V0222Logic.INSTANCE.routeLabel(d.getBtRoute())
-                        + "）")
-                .setItems(items.toArray(new String[0]), (dlg, which) -> {
-                    String action = items.get(which);
-                    switch (action) {
-                        case "暂停":
-                        case "继续下载":
-                        case "打开":
-                            onBtTap(d);
-                            break;
-                        case "停止做种":
-                            btManager.stopSeeding(d.getInfoHash());
-                            upsertDownload(copyDownload(d, "DONE",
-                                    d.getDownloadedBytes(), null, null, 0));
-                            toast("已停止做种");
-                            syncBtService();
-                            break;
-                        case "选择文件":
-                            showBtFilePicker(d);
-                            break;
-                        case "切换为走节点":
-                            switchBtRoute(d, V0222Logic.ROUTE_NODE);
-                            break;
-                        case "切换为直连":
-                            dialogBuilder()
-                                    .setTitle("切换为直连")
-                                    .setMessage(V0222Logic.DIRECT_WARNING)
-                                    .setPositiveButton("确定直连",
-                                            (d2, w2) -> switchBtRoute(d,
-                                                    V0222Logic.ROUTE_DIRECT))
-                                    .setNegativeButton("取消", null)
-                                    .show();
-                            break;
-                        case "复制链接":
-                            copyToClipboard(d.getUrl());
-                            toast("已复制链接");
-                            break;
-                        case "删除任务":
-                            deleteBtTask(d, false);
-                            break;
-                        case "删除任务和文件":
-                            dialogBuilder()
-                                    .setTitle("删除任务和文件")
-                                    .setMessage("已下载的文件也会一起删除，"
-                                            + "确定？")
-                                    .setPositiveButton("删除",
-                                            (d2, w2) -> deleteBtTask(d, true))
-                                    .setNegativeButton("取消", null)
-                                    .show();
-                            break;
-                        default:
-                            break;
-                    }
-                })
-                .show();
-    }
-
-    private void switchBtRoute(DownloadRecord d, String target) {
-        String block = V0222Logic.INSTANCE.switchBlockReason(
-                target, proxy.getScope(), btCoreStarted());
-        if (block != null) {
-            toast(block);
-            return;
-        }
-        new Thread(() -> {
-            String error = btManager.switchRoute(d.getInfoHash(),
-                    target, proxy.getBtPort());
-            handler.post(() -> {
-                if (error != null) {
-                    upsertDownload(copyDownload(d, "FAILED",
-                            d.getDownloadedBytes(), null,
-                            "切换线路失败：" + error, 0));
-                    toast("切换线路失败：" + error);
-                } else {
-                    DownloadRecord updated = new DownloadRecord(
-                            d.getId(), d.getFileName(), d.getUrl(),
-                            d.getTotalBytes(), d.getDownloadedBytes(),
-                            d.getStatus(), d.getCreatedAt(),
-                            d.getLocalUri(), d.getMimeType(), null, 0,
-                            d.getEtag(), d.getLastModified(), d.getKind(),
-                            target, d.getInfoHash(), d.getSaveDir());
-                    upsertDownload(updated);
-                    toast("已切换为"
-                            + V0222Logic.INSTANCE.routeLabel(target));
-                }
-                syncBtGuard();
-                syncBtService();
-                showDownloadsPage();
-            });
-        }, "bt-switch").start();
-    }
-
-    private void deleteBtTask(DownloadRecord d, boolean deleteFiles) {
-        btManager.remove(d.getInfoHash(), deleteFiles);
-        deletedDownloadIds.add(d.getId());
-        downloads.removeIf(r -> r.getId().equals(d.getId()));
-        new File(btTorrentDir(), d.getInfoHash() + ".torrent").delete();
-        saveBrowserData();
-        syncBtService();
-        showDownloadsPage();
-        toast(deleteFiles ? "已删除任务和文件" : "已删除任务");
-    }
-
-    private void showBtFilePicker(DownloadRecord d) {
-        java.util.List<String[]> files = btManager.files(d.getInfoHash());
-        if (files.isEmpty()) {
-            toast("还没拿到文件列表，稍后再试");
-            return;
-        }
-        String[] names = new String[files.size()];
-        boolean[] checked = new boolean[files.size()];
-        for (int i = 0; i < files.size(); i++) {
-            long size = 0;
-            try { size = Long.parseLong(files.get(i)[1]); }
-            catch (Exception ignored) { }
-            names[i] = files.get(i)[0] + "（"
-                    + DownloadSpeedLogic.INSTANCE.formatBytes(size) + "）";
-            checked[i] = "1".equals(files.get(i)[2]);
-        }
-        dialogBuilder()
-                .setTitle("选择要下载的文件")
-                .setMultiChoiceItems(names, checked,
-                        (dlg, which, isChecked) -> checked[which] = isChecked)
-                .setPositiveButton("确定", (dlg, which) -> {
-                    for (int i = 0; i < checked.length; i++) {
-                        btManager.setFileSelected(
-                                d.getInfoHash(), i, checked[i]);
-                    }
-                    toast("已更新文件选择");
-                })
-                .setNegativeButton("取消", null)
-                .show();
-    }
-
-    /** 打开 BT 已完成文件：单文件直接打开，多文件选一个打开。 */
-    private void openBtFiles(DownloadRecord d) {
-        java.util.List<String[]> files = btManager.files(d.getInfoHash());
-        File saveDir = d.getSaveDir() != null
-                ? new File(d.getSaveDir()) : btSaveDir();
-        if (files.size() == 1) {
-            openBtFile(new File(saveDir, files.get(0)[0]));
-            return;
-        }
-        if (files.isEmpty()) {
-            // 任务未在引擎里（重启后已完成）：按保存目录找同名
-            File single = new File(saveDir, d.getFileName());
-            if (single.isFile()) {
-                openBtFile(single);
-            } else if (single.isDirectory()) {
-                toast("文件在 " + single.getAbsolutePath());
-            } else {
-                toast("文件不存在，可能已被删除");
-            }
-            return;
-        }
-        String[] names = new String[files.size()];
-        for (int i = 0; i < files.size(); i++) names[i] = files.get(i)[0];
-        dialogBuilder()
-                .setTitle("打开文件")
-                .setItems(names, (dlg, which) ->
-                        openBtFile(new File(saveDir, names[which])))
-                .show();
-    }
-
-    private void openBtFile(File file) {
-        if (!file.exists()) {
-            toast("文件不存在，可能已被删除或还没下完");
-            return;
-        }
-        if (file.getName().toLowerCase().endsWith(".torrent")) {
-            addTorrentFromUri(Uri.fromFile(file));
-            return;
-        }
-        String mime = V0221Logic.INSTANCE.openMime(file.getName(), null);
-        if (V0221Logic.INSTANCE.isApk(file.getName(), null)
-                && !getPackageManager().canRequestPackageInstalls()) {
-            toast("先允许 zz 安装应用，再点这个安装包");
-            try {
-                startActivity(new Intent(
-                        android.provider.Settings
-                                .ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:" + getPackageName())));
-            } catch (Exception e) {
-                toast("打不开安装授权设置");
-            }
-            return;
-        }
-        try {
-            Uri uri = androidx.core.content.FileProvider.getUriForFile(
-                    this, "com.diga.gecko.fileprovider", file);
-            Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setDataAndType(uri, mime);
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    | Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
-        } catch (android.content.ActivityNotFoundException e) {
-            toast("没有能打开这个文件的应用");
-        } catch (Exception e) {
-            toast("打不开这个文件：" + e.getMessage());
-        }
     }
 
     // ------------------------------------------------------------ 代理页
@@ -7401,11 +6759,6 @@ public class MainActivity extends Activity {
                     handleBookmarksHtml(data.getData(), false);
                 }
             }
-        } else if (requestCode == REQ_TORRENT) {
-            if (resultCode == RESULT_OK && data != null
-                    && data.getData() != null) {
-                addTorrentFromUri(data.getData());
-            }
         } else if (requestCode == REQ_WALLPAPER) {
             if (resultCode == RESULT_OK && data != null
                     && data.getData() != null) {
@@ -8135,7 +7488,6 @@ public class MainActivity extends Activity {
                 }
                 updateFabs();
                 syncBrowserProxyNotification();
-                syncBtGuard();
                 // v0.2.12：开关打开/配置变化后内核就绪，自动测延迟
                 if (error == null) maybeAutoMeasureLatency(true);
                 if (after != null) after.run();

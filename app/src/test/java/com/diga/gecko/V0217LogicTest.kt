@@ -87,7 +87,7 @@ class V0217LogicTest {
             "app/src/main/java/com/diga/gecko/MainActivity.java",
         )
         assertTrue(main.contains("autoModeError"))
-        assertTrue(main.contains("VERSION = \"0.2.23\""))
+        assertTrue(main.contains("VERSION = \"0.2.25\""))
     }
 
     // ------------------------------------------------ 1c 切换排队

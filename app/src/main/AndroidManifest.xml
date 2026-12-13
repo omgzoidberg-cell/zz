@@ -21,8 +21,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- v0.2.21 仅浏览器代理状态栏通知保活 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <!-- v0.2.22 BT 下载前台服务保活 -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- v0.2.21 下载的 APK 点按直接安装（首次系统询问授权） -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -83,23 +81,6 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="browser proxy connection keepalive" />
         </service>
-
-        <!-- v0.2.22 BT 下载前台服务（进度通知保活） -->
-        <service
-            android:name=".BtService"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />
-
-        <!-- v0.2.22 BT 已完成文件打开授权 -->
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="com.diga.gecko.fileprovider"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths" />
-        </provider>
 
         <!-- 系统代理 VPN 服务（TUN 入站，自身应用排除防回环） -->
         <service

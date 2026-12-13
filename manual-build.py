@@ -92,10 +92,6 @@ DEPS = [
     ("org.jetbrains.kotlin", "kotlin-stdlib", "2.4.21"),
     ("org.jetbrains.kotlinx", "kotlinx-coroutines-android", "1.11.0"),
     ("org.jetbrains.kotlinx", "kotlinx-coroutines-core-jvm", "1.11.0"),
-    # v0.2.22 BT/磁力 libtorrent4j（MIT）；arm64 jar 只含 .so，
-    # 类在 libtorrent4j 本体 jar，.so 在组装 APK 时单独抽入
-    ("org.libtorrent4j", "libtorrent4j", "2.1.0-39"),
-    ("org.libtorrent4j", "libtorrent4j-android-arm64", "2.1.0-39"),
 ]
 
 def run(cmd, env_extra=None, **kw):
@@ -170,17 +166,6 @@ def main():
                         shutil.copy(p, out)
     class_jars.extend(jars)
 
-    # libtorrent4j arm64 .so 抽入 apk-root/lib/arm64-v8a
-    lt_jar = dep_file(
-        "org.libtorrent4j", "libtorrent4j-android-arm64", "2.1.0-39")
-    with zipfile.ZipFile(lt_jar) as z:
-        for name in z.namelist():
-            if name.endswith(".so") and "arm64-v8a" in name:
-                out = f"{WORK}/apk-root/lib/arm64-v8a/{os.path.basename(name)}"
-                os.makedirs(os.path.dirname(out), exist_ok=True)
-                with open(out, "wb") as f:
-                    f.write(z.read(name))
-
     # app assets
     app_assets = f"{PROJ}/app/src/main/assets"
     for root, _, files in os.walk(app_assets):
@@ -249,8 +234,8 @@ def main():
                 "--java", f"{WORK}/gen",
                 "--min-sdk-version", "26",
                 "--target-sdk-version", "36",
-                "--version-code", "27",
-                "--version-name", "0.2.23",
+                "--version-code", "29",
+                "--version-name", "0.2.25",
                 "--auto-add-overlay"]
     if extra_packages:
         link_cmd += ["--extra-packages", extra_packages]
@@ -266,8 +251,8 @@ public final class BuildConfig {
   public static final boolean DEBUG = false;
   public static final String APPLICATION_ID = "com.diga.gecko";
   public static final String BUILD_TYPE = "release";
-  public static final int VERSION_CODE = 27;
-  public static final String VERSION_NAME = "0.2.23";
+  public static final int VERSION_CODE = 29;
+  public static final String VERSION_NAME = "0.2.25";
 }
 """)
 
@@ -321,28 +306,18 @@ public final class BuildConfig {
             app_classes += [os.path.join(root, fn) for fn in files if fn.endswith(".class")]
     with open(f"{WORK}/d8-inputs.txt", "w") as f:
         f.write("\n".join(app_classes + class_jars))
-    # R8 只收缩不混淆（v0.2.22 瘦身：摇掉未用依赖类 + 去 debug 信息，
-    # keep 规则见 app/proguard-rules.pro，JNI/反射入口整包保留）
-    run([JAVA, "-cp", f"{BT}/lib/d8.jar", "com.android.tools.r8.R8",
-         "--release", "--lib", ANDROID_JAR, "--min-api", "26",
-         "--pg-conf", f"{PROJ}/app/proguard-rules.pro",
+    # d8 原样打包，不收缩（v0.2.22 瘦身 R8 收缩摇掉启动类致真机闪退，
+    # v0.2.23 补 keep 仍闪退；v0.2.24 回到 v0.2.21 打包方式保命）
+    run([JAVA, "-cp", f"{BT}/lib/d8.jar", "com.android.tools.r8.D8",
+         "--lib", ANDROID_JAR, "--min-api", "26",
          "--output", f"{WORK}/dex", f"@{WORK}/d8-inputs.txt"])
 
-    # ---- 瘦身：omni.ja 裁非中/英 locale 与断字字典；libtorrent strip
-    omni = f"{WORK}/apk-root/assets/omni.ja"
-    if os.path.exists(omni):
-        trim_omni(omni)
-    lt_so = f"{WORK}/apk-root/lib/arm64-v8a/libtorrent4j.so"
-    llvm_strip = (f"{HOME}/toolchain/android-sdk/ndk/28.0.13004108/"
-                  "toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip")
-    if os.path.exists(lt_so) and os.path.exists(llvm_strip):
-        run([llvm_strip, "--strip-all", lt_so])
+    # ---- 不瘦身：omni.ja 原样（v0.2.25 去 BT 后同 v0.2.21 打包）
 
-    # ---- 组装 APK：resources.apk + dex + assets/lib（ZIP 9 级压缩）
+    # ---- 组装 APK：resources.apk + dex + assets/lib（默认压缩）
     unsigned = f"{WORK}/unsigned.apk"
     shutil.copy(f"{WORK}/resources.apk", unsigned)
-    with zipfile.ZipFile(unsigned, "a", zipfile.ZIP_DEFLATED,
-                         compresslevel=9) as z:
+    with zipfile.ZipFile(unsigned, "a", zipfile.ZIP_DEFLATED) as z:
         for fn in sorted(os.listdir(f"{WORK}/dex")):
             if fn.endswith(".dex"):
                 z.write(f"{WORK}/dex/{fn}", fn)

@@ -5,7 +5,6 @@
 -ignorewarnings
 -keep class com.diga.** { *; }
 -keep class org.mozilla.** { *; }
--keep class org.libtorrent4j.** { *; }
 -keep class io.nekohasekai.** { *; }
 -keep class org.webrtc.** { *; }
 -keep class androidx.media3.** { *; }

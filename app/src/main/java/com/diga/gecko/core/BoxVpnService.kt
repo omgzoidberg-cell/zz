@@ -155,9 +155,6 @@ class BoxVpnService : VpnService() {
                             fixedPort = getSharedPreferences(
                                 "gecko", MODE_PRIVATE,
                             ).getInt("mixedPort", -1),
-                            btPort = getSharedPreferences(
-                                "gecko", MODE_PRIVATE,
-                            ).getInt("btPort", -1),
                         )
                         ServiceState.setStatus(ConnectionStatus.STARTED)
                     } else {
