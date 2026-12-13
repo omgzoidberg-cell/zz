@@ -29,10 +29,9 @@ import java.util.TimeZone
  *   "checksum": "<sha256 hex>",           // 见下
  *   "payload": {
  *     "browser": { ... },                 // 键名与 browser.json 一致（无 downloads）
- *     "nodes":   { ... },                 // 键名与 nodes.json 一致（无 systemEnabled）
- *     "customWallpaperBase64": "..."      // 可选：相册自选壁纸图（UI 读文件传入）
- *   }
- * }
+ *     "nodes":   { ... }                  // 键名与 nodes.json 一致（无 systemEnabled）
+ *   }                                     // 旧版文件里的 customWallpaperBase64
+ * }                                       // 与设置 wallpaper* 字段导入时忽略
  * ```
  * checksum = SHA-256(去掉 checksum 字段后整个根对象的规范化序列化)，
  * 规范化 = 对象键排序、数组保序、数字统一格式（见 canonicalize）。
@@ -43,7 +42,7 @@ import java.util.TimeZone
  * 包含（可恢复数据）：
  * - 书签、历史（上限 [BrowserDataLogic.HISTORY_CAP]）、主页快捷方式（含顺序，
  *   null=未迁移 与 空列表=删光 的区别保留）、普通标签与当前标签、最近关闭标签
- * - 全部设置（含壁纸选择：开关/来源/必应日期与手动 idx；相册壁纸图可选带上）
+ * - 全部设置
  * - 节点（含 rawLink 与 outboundJson，即含密钥）、订阅（含订阅链接）
  * - 两侧（浏览器/系统）节点选择、国内/国外节点、路由模式、链式代理开关、
  *   订阅总开关、每节点累计流量
@@ -57,7 +56,7 @@ import java.util.TimeZone
  *   导入时保留当前设备的值）
  * - 系统代理开关意图 systemEnabled 与浏览器代理开关（运行时状态，不是数据；
  *   导入不自动开/关代理，由 UI 决定是否重启内核）
- * - 必应壁纸缓存图（可重新拉取，只带选择）、favicon/翻译/广告规则缓存、日志、
+ * - favicon/翻译/广告规则缓存、日志、
  *   本机随机端口等 SharedPreferences
  *
  * 维护提醒：[BrowserSettings] / [BrowserState] / [NodeStore.State] 新增字段时，
@@ -77,11 +76,12 @@ object ExportImport {
     const val MIME_JSON = "application/json"
     const val MIME_HTML = "text/html"
 
-    /** 导入文本上限（字符数）：防把超大文件读进内存。含壁纸图时约 11M 字符。 */
+    /**
+     * 导入文本上限（字符数）：防把超大文件读进内存。保留
+     * 32MB 是为兼容旧版导出文件（可能含已移除的壁纸图
+     * 字段，导入时忽略但 checksum 仍按原文校验）。
+     */
     const val MAX_IMPORT_CHARS = 32 * 1024 * 1024
-
-    /** 相册壁纸 Base64 上限（原图上限 8MB，Base64 后约 11M 字符）。 */
-    const val MAX_WALLPAPER_BASE64_CHARS = 12 * 1024 * 1024
 
     // ---- 给 UI 直接显示的文案 ----
 
@@ -101,7 +101,7 @@ object ExportImport {
 
     /** 包含清单（UI 说明用）。 */
     const val EXPORT_INCLUDES =
-        "包含：书签、历史、主页快捷方式、标签、全部设置（含壁纸选择）、" +
+        "包含：书签、历史、主页快捷方式、标签、全部设置、" +
             "节点、订阅、节点选择与路由模式。"
 
     /** 不包含清单（UI 说明用）。 */
@@ -115,12 +115,12 @@ object ExportImport {
      * [nodeState] 的 systemEnabled 恒为 false（格式里没有此字段），
      * 真正生效的值由 [applyImport] 用当前设备的开关意图填充；
      * [browser] 的 downloads 恒为空（同理，[applyImport] 保留当前下载记录）。
-     * [customWallpaperBase64] 为 null 表示文件里没有相册壁纸图。
+     * 旧版文件里的壁纸字段（customWallpaperBase64、设置
+     * wallpaper*）解析时忽略，不进本结构。
      */
     data class ExportBundle(
         val browser: BrowserState,
         val nodeState: NodeStore.State,
-        val customWallpaperBase64: String? = null,
         val exportedAt: Long = 0,
         val appVersion: String = "",
         val formatVersion: Int = FORMAT_VERSION,
@@ -137,7 +137,6 @@ object ExportImport {
         val tabCount: Int,
         val nodeCount: Int,
         val subscriptionCount: Int,
-        val hasCustomWallpaper: Boolean,
     )
 
     enum class MergeStrategy { MERGE, OVERWRITE }
@@ -162,13 +161,10 @@ object ExportImport {
     /**
      * [applyImport] 的结果：UI 把 [browser] / [nodeState] 整体落盘即可
      * （下载记录与系统代理开关已按当前设备保留）。
-     * [customWallpaperBase64] 非 null 时 UI 应把解码后的图片写回
-     * filesDir/wallpaper-custom/custom.jpg；为 null 表示不要动现有壁纸文件。
      */
     data class MergeResult(
         val browser: BrowserState,
         val nodeState: NodeStore.State,
-        val customWallpaperBase64: String?,
         val strategy: MergeStrategy,
         val stats: ImportStats,
     )
@@ -220,8 +216,6 @@ object ExportImport {
 
     /**
      * 把当前全部可恢复数据打包成导出文件内容（JSON 字符串）。
-     * [customWallpaperBase64] 由 UI 读取相册壁纸文件后 Base64 编码传入
-     * （没有自选壁纸或不想带图时传 null）；格式非法抛 IllegalArgumentException。
      * 无痕标签、下载记录、Linkding 字段、systemEnabled 不写入（见类注释）。
      */
     @JvmOverloads
@@ -230,12 +224,7 @@ object ExportImport {
         nodeState: NodeStore.State,
         appVersion: String,
         exportedAt: Long = System.currentTimeMillis(),
-        customWallpaperBase64: String? = null,
     ): String {
-        val wallpaper = customWallpaperBase64?.let { normalizeBase64(it) }
-        require(customWallpaperBase64 == null || wallpaper != null) {
-            "壁纸图片数据格式不正确"
-        }
         val payload = JSONObject().apply {
             put("browser", browserToJson(browser))
             // 复用 nodes.json 的序列化，保证键名与落盘格式一致；再摘掉运行时开关
@@ -244,7 +233,6 @@ object ExportImport {
                 // darkTheme 以 BrowserSettings 为准（NodeStore 里的同名字段是旧遗留）
                 put("darkTheme", browser.settings.darkTheme)
             })
-            if (wallpaper != null) put("customWallpaperBase64", wallpaper)
         }
         val root = JSONObject().apply {
             put("magic", MAGIC)
@@ -332,13 +320,8 @@ object ExportImport {
         } else {
             nodesFromJson(nodesSection)
         }
-        val wallpaperRaw = payload.opt("customWallpaperBase64")
-        val wallpaper = when {
-            wallpaperRaw == null || wallpaperRaw === JSONObject.NULL -> null
-            wallpaperRaw is String -> normalizeBase64(wallpaperRaw)
-                ?: fail(ImportError.CORRUPT, "导出文件已损坏（壁纸图片数据不对）。")
-            else -> fail(ImportError.CORRUPT, "导出文件已损坏（壁纸图片数据不对）。")
-        }
+        // 旧版文件里的 customWallpaperBase64 等壁纸字段直接
+        // 忽略（checksum 已按原文校验通过，不影响其余数据）
         return ExportBundle(
             browser = browser,
             // darkTheme 统一以设置里为准；systemEnabled 格式里没有，恒 false
@@ -346,7 +329,6 @@ object ExportImport {
                 darkTheme = browser.settings.darkTheme,
                 systemEnabled = false,
             ),
-            customWallpaperBase64 = wallpaper,
             exportedAt = exportedAt,
             appVersion = root.optString("appVersion"),
             formatVersion = version,
@@ -364,7 +346,6 @@ object ExportImport {
         tabCount = bundle.browser.tabs.size,
         nodeCount = bundle.nodeState.nodes.size,
         subscriptionCount = bundle.nodeState.subscriptions.size,
-        hasCustomWallpaper = bundle.customWallpaperBase64 != null,
     )
 
     /** SHA-256 十六进制（小写）。公开出来方便 UI/测试复用。 */
@@ -421,20 +402,6 @@ object ExportImport {
             return d.toLong().toString()
         }
         return BigDecimal.valueOf(d).stripTrailingZeros().toPlainString()
-    }
-
-    /** 校验并规范化 Base64（去空白）；非法或超长返回 null。 */
-    private fun normalizeBase64(raw: String): String? {
-        val s = raw.filterNot { it.isWhitespace() }
-        if (s.isEmpty() || s.length > MAX_WALLPAPER_BASE64_CHARS) return null
-        if (s.length % 4 != 0) return null
-        val pad = s.takeLastWhile { it == '=' }.length
-        if (pad > 2) return null
-        val body = if (pad == 0) s else s.dropLast(pad)
-        if (!body.all { it.isLetterOrDigit() || it == '+' || it == '/' }) {
-            return null
-        }
-        return s
     }
 
     /** 取 payload 里的段落对象：缺失返回 null，类型不对算损坏。 */
@@ -500,11 +467,7 @@ object ExportImport {
                     s.siteTextZoom.forEach { (host, percent) -> put(host, percent) }
                 })
                 put("pullRefreshEnabled", s.pullRefreshEnabled)
-                put("wallpaperEnabled", s.wallpaperEnabled)
-                put("wallpaperMode", s.wallpaperMode)
-                put("wallpaperAttemptDate", s.wallpaperAttemptDate)
-                put("wallpaperDate", s.wallpaperDate)
-                put("wallpaperManualIdx", s.wallpaperManualIdx)
+                // 壁纸已移除（v0.2.26）：不再写 wallpaper* 字段
             })
             // 标签：无痕不导出；当前标签若是无痕则改指第一个普通标签
             val normalTabs = state.tabs.filter { !it.incognito }
@@ -668,9 +631,8 @@ object ExportImport {
 
     /**
      * 设置解析：容错与取值范围与 BrowserStore.parseSettings 对齐，
-     * 差别：linkding 两字段格式里没有，恒为空（applyImport 时保留当前设备的值）；
-     * wallpaperAttemptDate 清空——换机后必应缓存不存在，
-     * 不清的话「今天已尝试」会挡住当天重新拉取。
+     * 差别：linkding 两字段格式里没有，恒为空（applyImport 时保留当前设备的值）。
+     * 旧文件里的 wallpaper* 字段忽略不崩溃。
      */
     private fun settingsFromJson(obj: JSONObject): BrowserSettings {
         fun fractionX(key: String): Float =
@@ -709,14 +671,6 @@ object ExportImport {
             localNodesExpanded = obj.optBoolean("localNodesExpanded", true),
             siteTextZoom = parseSiteTextZoom(sectionObject(obj, "siteTextZoom")),
             pullRefreshEnabled = obj.optBoolean("pullRefreshEnabled", true),
-            wallpaperEnabled = obj.optBoolean("wallpaperEnabled", true),
-            wallpaperMode = obj.optString("wallpaperMode")
-                .takeIf { it == "CUSTOM" } ?: "BING",
-            wallpaperAttemptDate = "",
-            wallpaperDate = obj.optString("wallpaperDate")
-                .takeIf { it.matches(Regex("\\d{8}")) } ?: "",
-            wallpaperManualIdx = obj.optInt("wallpaperManualIdx", 0)
-                .coerceIn(0, 7),
         )
     }
 
@@ -913,11 +867,9 @@ object ExportImport {
      * 存为 [backupFileName] 备份 -> applyImport -> 整体落盘 -> 刷新界面/重启内核。
      *
      * 两种策略共同点：
-     * - 设置（含壁纸选择）一律用导入的覆盖；但 Linkding 两字段保留当前设备的，
-     *   wallpaperAttemptDate 清空以便重新拉必应壁纸；
+     * - 设置一律用导入的覆盖；但 Linkding 两字段保留当前设备的；
      * - 下载记录保留当前设备的（文件里没有）；
-     * - systemEnabled 保留当前设备的（导入不自动开/关系统代理）；
-     * - 相册壁纸图：文件里有就用文件的，没有就不动现有壁纸文件（结果为 null）。
+     * - systemEnabled 保留当前设备的（导入不自动开/关系统代理）。
      *
      * MERGE（合并）：
      * - 书签：当前顺序不变，导入里没有的按导入顺序追加；同 URL 跳过（保留当前标题）；
@@ -962,7 +914,6 @@ object ExportImport {
         val settings = impBrowser.settings.copy(
             linkdingUrl = currentBrowser.settings.linkdingUrl,
             linkdingTokenCipher = currentBrowser.settings.linkdingTokenCipher,
-            wallpaperAttemptDate = "",
         )
 
         return when (strategy) {
@@ -984,7 +935,6 @@ object ExportImport {
                 MergeResult(
                     browser = browser,
                     nodeState = nodes,
-                    customWallpaperBase64 = imported.customWallpaperBase64,
                     strategy = strategy,
                     stats = ImportStats(
                         bookmarksAdded = impBrowser.bookmarks.size,
@@ -1181,7 +1131,6 @@ object ExportImport {
         return MergeResult(
             browser = browser,
             nodeState = mergedNodeState,
-            customWallpaperBase64 = imported.customWallpaperBase64,
             strategy = MergeStrategy.MERGE,
             stats = ImportStats(
                 bookmarksAdded = bookmarkMerge.added,

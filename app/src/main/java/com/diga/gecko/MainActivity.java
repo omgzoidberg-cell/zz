@@ -99,6 +99,8 @@ import com.diga.gecko.core.V0217Logic;
 import com.diga.gecko.core.V0218Logic;
 import com.diga.gecko.core.V0220Logic;
 import com.diga.gecko.core.V0221Logic;
+import com.diga.gecko.core.V0226Logic;
+import io.nekohasekai.libbox.Libbox;
 import com.diga.gecko.core.CoreController;
 import com.diga.gecko.data.Bookmark;
 import com.diga.gecko.data.BrowserDataLogic;
@@ -169,7 +171,6 @@ public class MainActivity extends Activity {
     private static final int REQ_QR = 43;
     private static final int REQ_FILE = 44;
     private static final int REQ_CAMERA = 45;
-    private static final int REQ_WALLPAPER = 46;
     private static final int REQ_EXPORT = 47;
     private static final int REQ_IMPORT = 48;
     private static final int REQ_EXPORT_BOOKMARKS = 49;
@@ -180,7 +181,7 @@ public class MainActivity extends Activity {
     static final String GITHUB_RELEASES_URL =
             "https://github.com/omgzoidberg-cell/zz/releases";
     private static final String HOME = "https://www.google.com/";
-    private static final String VERSION = "0.2.25";
+    private static final String VERSION = "0.2.26";
 
     private ProxyManager proxy;
     private BrowserStore browserStore;
@@ -209,8 +210,7 @@ public class MainActivity extends Activity {
             SearchEngine.GOOGLE, false, "ANDROID", 100, true, 0,
             new ArrayList<>(), 0, "", "", new ArrayList<>(), new ArrayList<>(),
             true, -1f, 0.75f, true, -1f, 0.62f, true,
-            new java.util.HashMap<>(), true,
-            true, V0214Logic.WALLPAPER_MODE_BING, "", "", 0);
+            new java.util.HashMap<>(), true);
     private final List<DownloadRecord> downloads = new ArrayList<>();
     private final Map<String, DownloadSpeedTracker> speedTrackers = new ConcurrentHashMap<>();
     private List<HomeShortcut> shortcuts = new ArrayList<>();
@@ -245,10 +245,6 @@ public class MainActivity extends Activity {
     private FrameLayout contentFrame;
     private GeckoView geckoView;
     private FrameLayout homePage;
-    private ImageView wallpaperView;
-    private View wallpaperScrim;
-    private Bitmap wallpaperBitmap;
-    private boolean wallpaperFetchBusy = false;
     private String cacheSizeLabel = "计算中…";
     private LinearLayout homeContent;
     private LinearLayout listPage;
@@ -263,7 +259,7 @@ public class MainActivity extends Activity {
     private TextView errorText;
     private EditText addressBar;
     private TextView starButton;
-    // v0.2.15 顶部标签栏 + 地址弹出层 + 全屏壁纸栏样式
+    // v0.2.15 顶部标签栏 + 地址弹出层（v0.2.26 壁纸移除，栏回纯色）
     private LinearLayout topBar;
     private LinearLayout bottomBar;
     private HorizontalScrollView tabStripScroll;
@@ -273,10 +269,6 @@ public class MainActivity extends Activity {
     private FrameLayout addressOverlay;
     private TextView securityLabel;
     private boolean addressOpen = false;
-    private int insetLeftPx = 0;
-    private int insetTopPx = 0;
-    private int insetRightPx = 0;
-    private int insetBottomPx = 0;
     private LinearLayout suggestBox;
     private ProgressBar progress;
     private LinearLayout findBar;
@@ -409,10 +401,9 @@ public class MainActivity extends Activity {
             handleViewIntent(getIntent());
         });
         maybeAutoUpdateSubscriptions();
-        // v0.2.14：启动后台维护缓存（淘汰/清残留）+ 壁纸每日更新，
-        // 都不在主线程、不轮询
+        // v0.2.14：启动后台维护缓存（淘汰/清残留，含 v0.2.26
+        // 老壁纸缓存文件一次性清理），不在主线程、不轮询
         runCacheMaintenance();
-        refreshWallpaper(false);
     }
 
     @Override
@@ -671,12 +662,7 @@ public class MainActivity extends Activity {
                 vpnY != null ? vpnY : settings.getVpnFabYFraction(),
                 settings.getLocalNodesExpanded(),
                 settings.getSiteTextZoom(),
-                settings.getPullRefreshEnabled(),
-                settings.getWallpaperEnabled(),
-                settings.getWallpaperMode(),
-                settings.getWallpaperAttemptDate(),
-                settings.getWallpaperDate(),
-                settings.getWallpaperManualIdx());
+                settings.getPullRefreshEnabled());
     }
 
     /** 本地节点分组展开/收起（v0.2.4，持久化记住）。 */
@@ -696,12 +682,7 @@ public class MainActivity extends Activity {
                 settings.getVpnFabRight(),
                 settings.getVpnFabXFraction(), settings.getVpnFabYFraction(),
                 expanded, settings.getSiteTextZoom(),
-                settings.getPullRefreshEnabled(),
-                settings.getWallpaperEnabled(),
-                settings.getWallpaperMode(),
-                settings.getWallpaperAttemptDate(),
-                settings.getWallpaperDate(),
-                settings.getWallpaperManualIdx());
+                settings.getPullRefreshEnabled());
         saveBrowserData();
     }
 
@@ -865,14 +846,8 @@ public class MainActivity extends Activity {
                     }
                 }
             }
+            // 内容由 insets padding 让位（不重演 v0.1.2 上下重叠）
             v.setPadding(left, top, right, bottom);
-            // v0.2.15：记 insets，壁纸层负 margin 盖住系统栏区，
-            // 内容仍由 padding 让位（不重演 v0.1.2 上下重叠）
-            insetLeftPx = left;
-            insetTopPx = top;
-            insetRightPx = right;
-            insetBottomPx = bottom;
-            applyWallpaperMargins();
             return insets;
         });
         view.requestApplyInsets();
@@ -2266,27 +2241,10 @@ public class MainActivity extends Activity {
     }
 
     private void buildBrowserPage() {
-        // v0.2.15 壁纸层移到 root 最底层：负 margin 盖住状态栏/
-        // 导航栏区，顶部标签栏与底部栏半透明压在壁纸上；
-        // 网页页/列表页/关壁纸时隐藏，栏回不透明（applyChromeStyle）
-        wallpaperView = new ImageView(this);
-        wallpaperView.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        wallpaperView.setVisibility(View.GONE);
-        root.addView(wallpaperView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
-        wallpaperScrim = new View(this);
-        wallpaperScrim.setBackgroundColor(
-                V0214Logic.INSTANCE.wallpaperScrimColor());
-        wallpaperScrim.setVisibility(View.GONE);
-        root.addView(wallpaperScrim, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
-        applyWallpaperMargins();
-
+        // v0.2.26 壁纸移除：主页与顶/底栏不透明纯色主题
         browserPage = new LinearLayout(this);
         browserPage.setOrientation(LinearLayout.VERTICAL);
-        // 不登记 themeBg：底色随壁纸状态在 applyChromeStyle 里切
+        // 底色由 applyChromeStyle 按深浅主题赋纯色
         browserPage.setBackgroundColor(bgColor());
 
         // v0.2.15 顶部标签栏（iPad Safari 式）：横向滑动标签 +
@@ -2351,8 +2309,8 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
         homePage = new FrameLayout(this);
-        // 主页底透明：壁纸在 root 层透出；纯色时 browserPage 底色兜底
-        homePage.setBackgroundColor(0x00000000);
+        // 主页纯色底（深浅随主题，applyChromeStyle 同步）
+        homePage.setBackgroundColor(bgColor());
         ScrollView homeScroll = new ScrollView(this);
         homeContent = new LinearLayout(this);
         homeContent.setOrientation(LinearLayout.VERTICAL);
@@ -2402,74 +2360,28 @@ public class MainActivity extends Activity {
         applyChromeStyle();
     }
 
-    /** 壁纸层负 margin：盖住系统栏区，内容仍由 root padding 让位。 */
-    private void applyWallpaperMargins() {
-        if (wallpaperView == null) return;
-        int[] m = V0215Logic.INSTANCE.wallpaperMargins(
-                insetLeftPx, insetTopPx, insetRightPx, insetBottomPx);
-        for (View layer : new View[]{wallpaperView, wallpaperScrim}) {
-            if (layer == null) continue;
-            FrameLayout.LayoutParams lp =
-                    (FrameLayout.LayoutParams) layer.getLayoutParams();
-            if (lp == null) continue;
-            lp.setMargins(m[0], m[1], m[2], m[3]);
-            layer.setLayoutParams(lp);
-        }
-    }
-
-    /** 当前是否半透明栏压壁纸（仅主页壁纸显示时）。 */
-    private boolean chromeTranslucent() {
-        Tab t = currentTab();
-        return V0215Logic.INSTANCE.chromeTranslucent(
-                wallpaperActive(), t != null && t.home,
-                browserPage != null
-                        && browserPage.getVisibility() == View.VISIBLE);
-    }
-
     /**
-     * 栏样式：主页壁纸时壁纸全屏显示、顶/底栏半透明、白字，
-     * 状态/导航栏透明；否则壁纸隐藏、栏不透明主题色。
-     * 网页页不受壁纸影响。
+     * 栏样式（v0.2.26 壁纸移除后）：主页/网页页一律不透明
+     * 纯色主题栏，状态/导航栏同色，图标深浅随主题。
      */
     private void applyChromeStyle() {
         if (browserPage == null) return;
-        boolean translucent = chromeTranslucent();
-        if (wallpaperView != null) {
-            wallpaperView.setVisibility(
-                    translucent ? View.VISIBLE : View.GONE);
-            wallpaperScrim.setVisibility(
-                    translucent ? View.VISIBLE : View.GONE);
-        }
-        browserPage.setBackgroundColor(
-                translucent ? 0x00000000 : bgColor());
-        int barBg = translucent
-                ? V0215Logic.INSTANCE.chromeGlassColor() : bgColor();
-        if (topBar != null) topBar.setBackgroundColor(barBg);
-        if (bottomBar != null) bottomBar.setBackgroundColor(barBg);
-        int iconColor = translucent
-                ? V0215Logic.INSTANCE.chromeGlassTextColor()
-                : iconColor();
+        browserPage.setBackgroundColor(bgColor());
+        if (homePage != null) homePage.setBackgroundColor(bgColor());
+        if (topBar != null) topBar.setBackgroundColor(bgColor());
+        if (bottomBar != null) bottomBar.setBackgroundColor(bgColor());
         for (TextView icon : bottomIcons) {
-            icon.setTextColor(iconColor);
-            if (translucent) {
-                icon.setShadowLayer(dp(2), 0, dp(1), 0x99000000);
-            } else {
-                icon.setShadowLayer(0, 0, 0, 0);
-            }
+            icon.setTextColor(iconColor());
+            icon.setShadowLayer(0, 0, 0, 0);
         }
         if (menuButton != null) {
-            menuButton.setTextColor(translucent
-                    ? V0215Logic.INSTANCE.chromeGlassTextColor()
-                    : accentColor());
+            menuButton.setTextColor(accentColor());
         }
-        // 状态/导航栏：壁纸时透明让壁纸透出，图标转浅色
-        getWindow().setStatusBarColor(
-                translucent ? 0x00000000 : bgColor());
-        getWindow().setNavigationBarColor(
-                translucent ? 0x00000000 : bgColor());
+        getWindow().setStatusBarColor(bgColor());
+        getWindow().setNavigationBarColor(bgColor());
         View decor = getWindow().getDecorView();
         int flags = decor.getSystemUiVisibility();
-        if (translucent || dark()) {
+        if (dark()) {
             flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
             flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
         } else {
@@ -2483,7 +2395,6 @@ public class MainActivity extends Activity {
     /** 重建顶部标签栏：每标签标题+关闭叉，末尾新建 +。 */
     private void refreshTabStrip() {
         if (tabStrip == null) return;
-        boolean translucent = chromeTranslucent();
         tabStrip.removeAllViews();
         View activeChip = null;
         for (int i = 0; i < tabs.size(); i++) {
@@ -2498,7 +2409,7 @@ public class MainActivity extends Activity {
             chip.setPadding(dp(10), dp(6), dp(4), dp(6));
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(V0215Logic.INSTANCE.chipColor(
-                    active, translucent, dark()));
+                    active, dark()));
             bg.setCornerRadius(dp(10));
             chip.setBackground(bg);
             TextView label = new TextView(this);
@@ -2507,7 +2418,7 @@ public class MainActivity extends Activity {
             label.setMaxLines(1);
             label.setEllipsize(android.text.TextUtils.TruncateAt.END);
             label.setTextColor(V0215Logic.INSTANCE.chipTextColor(
-                    active, translucent, dark()));
+                    active, dark()));
             if (active) label.setTypeface(Typeface.DEFAULT_BOLD);
             chip.addView(label, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -2516,7 +2427,7 @@ public class MainActivity extends Activity {
             close.setTextSize(12);
             close.setPadding(dp(6), dp(2), dp(6), dp(2));
             close.setTextColor(V0215Logic.INSTANCE.chipTextColor(
-                    active, translucent, dark()));
+                    active, dark()));
             close.setContentDescription("关闭标签");
             close.setOnClickListener(v -> closeTab(index));
             chip.addView(close);
@@ -2545,9 +2456,7 @@ public class MainActivity extends Activity {
         plus.setTextSize(20);
         plus.setGravity(Gravity.CENTER);
         plus.setPadding(dp(12), dp(4), dp(12), dp(4));
-        plus.setTextColor(translucent
-                ? V0215Logic.INSTANCE.chromeGlassTextColor()
-                : accentColor());
+        plus.setTextColor(accentColor());
         plus.setContentDescription("新建标签");
         plus.setOnClickListener(v -> newTab(HOME, false, true));
         plus.setOnLongClickListener(v -> {
@@ -2701,65 +2610,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 主页壁纸入口菜单（v0.2.15 从设置搬到主页）。 */
-    private void showWallpaperMenu() {
-        boolean enabled = settings.getWallpaperEnabled();
-        boolean custom = V0214Logic.WALLPAPER_MODE_CUSTOM.equals(
-                settings.getWallpaperMode());
-        List<String> items = new ArrayList<>();
-        if (!enabled) {
-            items.add("开启壁纸");
-            items.add("用相册图片当壁纸");
-        } else {
-            items.add("换一张壁纸");
-            items.add("用相册图片当壁纸");
-            if (custom) items.add("恢复每日壁纸");
-            items.add("关闭壁纸");
-        }
-        dialogBuilder()
-                .setTitle("主页壁纸")
-                .setItems(items.toArray(new String[0]), (d, which) -> {
-                    switch (items.get(which)) {
-                        case "开启壁纸":
-                            settings = copySettingsWallpaper(true,
-                                    V0214Logic.WALLPAPER_MODE_BING,
-                                    null, null, null);
-                            saveBrowserData();
-                            refreshWallpaper(false, true);
-                            break;
-                        case "换一张壁纸":
-                            settings = copySettingsWallpaper(null,
-                                    V0214Logic.WALLPAPER_MODE_BING,
-                                    null, null,
-                                    V0214Logic.INSTANCE.nextManualIdx(
-                                            settings
-                                                    .getWallpaperManualIdx()));
-                            saveBrowserData();
-                            refreshWallpaper(true);
-                            break;
-                        case "用相册图片当壁纸":
-                            pickCustomWallpaper();
-                            break;
-                        case "恢复每日壁纸":
-                            settings = copySettingsWallpaper(null,
-                                    V0214Logic.WALLPAPER_MODE_BING,
-                                    "", null, 0);
-                            saveBrowserData();
-                            refreshWallpaper(false, true);
-                            break;
-                        case "关闭壁纸":
-                            settings = copySettingsWallpaper(false, null,
-                                    null, null, null);
-                            saveBrowserData();
-                            refreshWallpaper(false);
-                            break;
-                    }
-                    refreshHome();
-                    applyChromeStyle();
-                })
-                .show();
-    }
-
     private TextView bottomIcon(String glyph, View.OnClickListener click) {
         TextView t = new TextView(this);
         t.setText(glyph);
@@ -2824,34 +2674,15 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------ 主页
 
-    /** 壁纸是否正在显示（开 + 已有图；无图时纯色主页不白屏）。 */
-    private boolean wallpaperActive() {
-        return settings.getWallpaperEnabled() && wallpaperBitmap != null;
+    /** 主页字段底（纯色主题，搜索框/快捷方式/入口图标盒共用）。 */
+    private void homeFieldBg(View view, int cornerDp) {
+        themeGradientBg(view, V023Logic.ROLE_FIELD, cornerDp);
     }
 
-    /** 主页毛玻璃底（壁纸时）或主题字段底（纯色时）。 */
-    private void homeGlassBg(View view, int cornerDp) {
-        if (wallpaperActive()) {
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(V0214Logic.INSTANCE.wallpaperGlassColor(dark()));
-            bg.setCornerRadius(dp(cornerDp));
-            view.setBackground(bg);
-        } else {
-            themeGradientBg(view, V023Logic.ROLE_FIELD, cornerDp);
-        }
-    }
-
-    /** 主页标签文字：壁纸时白字+阴影（不登记主题角色防被覆盖）。 */
+    /** 主页标签文字（纯色主题，深浅随主题角色）。 */
     private void homeLabelText(TextView view, boolean muted) {
-        if (wallpaperActive()) {
-            view.setTextColor(muted
-                    ? V0214Logic.INSTANCE.wallpaperMutedTextColor()
-                    : V0214Logic.INSTANCE.wallpaperTextColor());
-            view.setShadowLayer(dp(2), 0, dp(1), 0x99000000);
-        } else {
-            themeText(view, muted
-                    ? V023Logic.ROLE_MUTED : V023Logic.ROLE_FG);
-        }
+        themeText(view, muted
+                ? V023Logic.ROLE_MUTED : V023Logic.ROLE_FG);
     }
 
     private void refreshHome() {
@@ -2864,18 +2695,11 @@ public class MainActivity extends Activity {
         searchRow.setPadding(dp(24), dp(V026Logic.HOME_SEARCH_TOP_PADDING_DP), dp(24), dp(20));
         EditText search = new EditText(this);
         search.setHint("搜索或输入网址");
-        if (wallpaperActive()) {
-            search.setTextColor(
-                    V0214Logic.INSTANCE.wallpaperGlassTextColor(dark()));
-            search.setHintTextColor(
-                    V0214Logic.INSTANCE.wallpaperGlassMutedColor(dark()));
-        } else {
-            themeInput(search);
-        }
+        themeInput(search);
         search.setSingleLine(true);
         search.setTextSize(16);
         search.setImeOptions(EditorInfo.IME_ACTION_GO);
-        homeGlassBg(search, 22);
+        homeFieldBg(search, 22);
         search.setPadding(dp(18), dp(12), dp(18), dp(12));
         search.setOnEditorActionListener((v, a, e) -> {
             navigate(search.getText().toString());
@@ -2937,17 +2761,15 @@ public class MainActivity extends Activity {
                         v -> showBookmarksPage()),
                 new LinearLayout.LayoutParams(
                         0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        // 代理入口只显示「代理」，开/关靠图标颜色区分
         entryRow.addView(homeEntryCell("⛨",
                         V0220Logic.INSTANCE.homeProxyStatus(proxy.getScope()),
+                        V0220Logic.INSTANCE.homeProxyIconColor(
+                                proxy.getScope(), dark()),
                         v -> showProxyPage()),
                 new LinearLayout.LayoutParams(
                         0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        // v0.2.15 壁纸设置搬到主页（设置页不再重复）
-        entryRow.addView(homeEntryCell("▦", "壁纸",
-                        v -> showWallpaperMenu()),
-                new LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        // 与快捷方式 4 列网格对齐的一个空位
+        // 与快捷方式 4 列网格对齐的两个空位
         entryRow.addView(new View(this), new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         entryRow.addView(new View(this), new LinearLayout.LayoutParams(
@@ -2958,15 +2780,25 @@ public class MainActivity extends Activity {
     /** 主页正方形入口（书签/代理）：52dp 圆角图标盒 + 下方文字。 */
     private View homeEntryCell(String glyph, String label,
             View.OnClickListener click) {
+        return homeEntryCell(glyph, label, null, click);
+    }
+
+    /** 同上，[iconColor] 非 null 时图标用指定色（代理开/关区分）。 */
+    private View homeEntryCell(String glyph, String label,
+            Integer iconColor, View.OnClickListener click) {
         LinearLayout cell = new LinearLayout(this);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.CENTER);
         FrameLayout iconBox = new FrameLayout(this);
-        homeGlassBg(iconBox, 14);
+        homeFieldBg(iconBox, 14);
         TextView icon = new TextView(this);
         icon.setText(glyph);
         icon.setTextSize(20);
-        themeText(icon, V023Logic.ROLE_ACCENT);
+        if (iconColor != null) {
+            icon.setTextColor(iconColor);
+        } else {
+            themeText(icon, V023Logic.ROLE_ACCENT);
+        }
         icon.setGravity(Gravity.CENTER);
         iconBox.addView(icon, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -3022,7 +2854,7 @@ public class MainActivity extends Activity {
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.CENTER);
         FrameLayout iconBox = new FrameLayout(this);
-        homeGlassBg(iconBox, 14);
+        homeFieldBg(iconBox, 14);
         Bitmap favicon = faviconFor(sc.getUrl());
         if (favicon != null) {
             ImageView img = new ImageView(this);
@@ -4438,6 +4270,20 @@ public class MainActivity extends Activity {
         subtitle.setTextSize(13);
         themeText(subtitle, V023Logic.ROLE_MUTED);
         texts.addView(subtitle);
+        // 内核版本小字：运行时读 Libbox.version()，读不到用
+        // V0226Logic 单一兜底常量（与集成 libbox.aar 对应）
+        TextView kernelVersion = new TextView(this);
+        String runtimeVersion = null;
+        try {
+            runtimeVersion = Libbox.version();
+        } catch (Throwable ignored) {
+            // 内核未就绪/读不到：用兜底常量显示，不崩
+        }
+        kernelVersion.setText(V0226Logic.INSTANCE
+                .singBoxVersionLabel(runtimeVersion));
+        kernelVersion.setTextSize(11);
+        themeText(kernelVersion, V023Logic.ROLE_MUTED);
+        texts.addView(kernelVersion);
         card.addView(texts, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -5251,41 +5097,7 @@ public class MainActivity extends Activity {
                 settings.getVpnFabRight(),
                 settings.getVpnFabXFraction(), settings.getVpnFabYFraction(),
                 settings.getLocalNodesExpanded(), settings.getSiteTextZoom(),
-                enabled,
-                settings.getWallpaperEnabled(),
-                settings.getWallpaperMode(),
-                settings.getWallpaperAttemptDate(),
-                settings.getWallpaperDate(),
-                settings.getWallpaperManualIdx());
-    }
-
-    /** 壁纸设置（v0.2.14）：null 参数保持现值。 */
-    private BrowserSettings copySettingsWallpaper(Boolean enabled,
-            String mode, String attemptDate, String date,
-            Integer manualIdx) {
-        return new BrowserSettings(
-                settings.getSearchEngine(), settings.getDarkTheme(),
-                settings.getUserAgentPreset(), settings.getTextZoom(),
-                settings.getAdBlockEnabled(), settings.getAdBlockCount(),
-                settings.getAdAllowlist(),
-                settings.getSubscriptionAutoUpdateHours(),
-                settings.getLinkdingUrl(), settings.getLinkdingTokenCipher(),
-                settings.getAutoTranslateDomains(),
-                settings.getTranslateFabHiddenDomains(),
-                settings.getTranslateFabRight(),
-                settings.getTranslateFabXFraction(),
-                settings.getTranslateFabYFraction(),
-                settings.getVpnFabRight(),
-                settings.getVpnFabXFraction(), settings.getVpnFabYFraction(),
-                settings.getLocalNodesExpanded(), settings.getSiteTextZoom(),
-                settings.getPullRefreshEnabled(),
-                enabled != null ? enabled : settings.getWallpaperEnabled(),
-                mode != null ? mode : settings.getWallpaperMode(),
-                attemptDate != null ? attemptDate
-                        : settings.getWallpaperAttemptDate(),
-                date != null ? date : settings.getWallpaperDate(),
-                manualIdx != null ? manualIdx
-                        : settings.getWallpaperManualIdx());
+                enabled);
     }
 
     private BrowserSettings copySettingsTextZoom(int percent) {
@@ -5318,12 +5130,7 @@ public class MainActivity extends Activity {
                 settings.getVpnFabRight(),
                 settings.getVpnFabXFraction(), settings.getVpnFabYFraction(),
                 settings.getLocalNodesExpanded(), siteTextZoom,
-                settings.getPullRefreshEnabled(),
-                settings.getWallpaperEnabled(),
-                settings.getWallpaperMode(),
-                settings.getWallpaperAttemptDate(),
-                settings.getWallpaperDate(),
-                settings.getWallpaperManualIdx());
+                settings.getPullRefreshEnabled());
     }
 
     /** 当前标签实际文字比例（本站记录优先，否则全局）。 */
@@ -5472,17 +5279,9 @@ public class MainActivity extends Activity {
     private void writeExportTo(Uri uri) {
         new Thread(() -> {
             try {
-                String wallpaper64 = null;
-                File custom = wallpaperCustomFile();
-                if (custom.exists() && custom.length() > 0
-                        && custom.length() < 8 * 1024 * 1024) {
-                    wallpaper64 = android.util.Base64.encodeToString(
-                            Files.readAllBytes(custom.toPath()),
-                            android.util.Base64.NO_WRAP);
-                }
                 String text = ExportImport.INSTANCE.exportFull(
                         currentBrowserState(), proxy.getState(), VERSION,
-                        System.currentTimeMillis(), wallpaper64);
+                        System.currentTimeMillis());
                 try (OutputStream out = getContentResolver()
                         .openOutputStream(uri)) {
                     if (out == null) throw new java.io.IOException("打不开文件");
@@ -5577,7 +5376,7 @@ public class MainActivity extends Activity {
                 backupDir.mkdirs();
                 String backupText = ExportImport.INSTANCE.exportFull(
                         currentBrowserState(), proxy.getState(), VERSION,
-                        System.currentTimeMillis(), null);
+                        System.currentTimeMillis());
                 SafeFiles.INSTANCE.writeAtomic(new File(backupDir,
                         ExportImport.INSTANCE.backupFileName(
                                 System.currentTimeMillis())), backupText);
@@ -5604,21 +5403,9 @@ public class MainActivity extends Activity {
         recentlyClosed.clear();
         recentlyClosed.addAll(browser.getRecentlyClosed());
         proxy.replaceState(result.getNodeState());
-        if (result.getCustomWallpaperBase64() != null) {
-            try {
-                File custom = wallpaperCustomFile();
-                custom.getParentFile().mkdirs();
-                Files.write(custom.toPath(), android.util.Base64.decode(
-                        result.getCustomWallpaperBase64(),
-                        android.util.Base64.NO_WRAP));
-            } catch (Throwable e) {
-                log("[import] 壁纸写回失败：" + e.getMessage());
-            }
-        }
         saveBrowserData();
         applyTheme();
         refreshHome();
-        applyWallpaperToHome();
         applyCoreThen(null);
         ExportImport.ImportStats stats = result.getStats();
         toast("导入完成：书签+" + stats.getBookmarksAdded()
@@ -6759,11 +6546,6 @@ public class MainActivity extends Activity {
                     handleBookmarksHtml(data.getData(), false);
                 }
             }
-        } else if (requestCode == REQ_WALLPAPER) {
-            if (resultCode == RESULT_OK && data != null
-                    && data.getData() != null) {
-                onCustomWallpaperPicked(data.getData());
-            }
         } else if (requestCode == REQ_FILE) {
             if (pendingFilePrompt != null && pendingFileResult != null) {
                 GeckoSession.PromptDelegate.FilePrompt prompt =
@@ -6926,270 +6708,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ------------------------------------------------------------ 壁纸 v0.2.14
-
-    private String todayYmd() {
-        return new SimpleDateFormat("yyyyMMdd", Locale.ROOT)
-                .format(new Date());
-    }
-
-    private File wallpaperCacheDir() {
-        File dir = new File(getCacheDir(),
-                V0214Logic.WALLPAPER_CACHE_DIR);
-        if (!dir.exists()) dir.mkdirs();
-        return dir;
-    }
-
-    private File wallpaperCustomFile() {
-        return new File(new File(getFilesDir(),
-                V0214Logic.WALLPAPER_CUSTOM_DIR), "custom.jpg");
-    }
-
-    /** 当前应显示的壁纸文件：自选优先，其次最近一张必应缓存。 */
-    private File currentWallpaperFile() {
-        if (V0214Logic.WALLPAPER_MODE_CUSTOM.equals(
-                settings.getWallpaperMode())) {
-            File custom = wallpaperCustomFile();
-            if (custom.exists() && custom.length() > 0) return custom;
-        }
-        File dir = wallpaperCacheDir();
-        File dated = new File(dir, V0214Logic.INSTANCE
-                .wallpaperFileName(settings.getWallpaperDate()));
-        if (dated.exists() && dated.length() > 0) return dated;
-        File[] files = dir.listFiles();
-        File newest = null;
-        if (files != null) {
-            for (File f : files) {
-                if (f.isFile() && f.length() > 0 && (newest == null
-                        || f.lastModified() > newest.lastModified())) {
-                    newest = f;
-                }
-            }
-        }
-        return newest;
-    }
-
-    /** 按屏幕尺寸采样解码壁纸，防大图 OOM；失败返回 null。 */
-    private Bitmap decodeWallpaper(File file) {
-        try {
-            BitmapFactory.Options bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-                return null;
-            }
-            BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inSampleSize = V0214Logic.INSTANCE.decodeSampleSize(
-                    bounds.outWidth, bounds.outHeight);
-            return BitmapFactory.decodeFile(
-                    file.getAbsolutePath(), opts);
-        } catch (Throwable e) {
-            log("[wallpaper] 解码失败: " + e.getMessage());
-            return null;
-        }
-    }
-
-    /** 把当前壁纸图上屏（或隐藏回到纯色），并刷新主页样式。 */
-    private void applyWallpaperToHome() {
-        if (wallpaperView == null) return;
-        if (!settings.getWallpaperEnabled()) {
-            wallpaperBitmap = null;
-            wallpaperView.setImageBitmap(null);
-        } else {
-            File file = currentWallpaperFile();
-            Bitmap bmp = file != null ? decodeWallpaper(file) : null;
-            wallpaperBitmap = bmp;
-            // 还没拉到图：纯色主页，不白屏（显隐由 applyChromeStyle 管，
-            // 仅主页显示，网页页/列表页不透壁纸）
-            wallpaperView.setImageBitmap(bmp);
-        }
-        refreshHome();
-        applyChromeStyle();
-    }
-
-    /**
-     * 壁纸入口：先上屏已有图，再按需后台拉今天的必应图。
-     * 下载走 appRoute（跟随浏览器代理现状：代理开走节点、
-     * 关则内核直连），失败当天不重试、沿用上一张。
-     * [forceIdx] >=0 为手动换一张（取往前第 idx 天的图）。
-     */
-    private void refreshWallpaper(boolean manual) {
-        refreshWallpaper(manual, manual);
-    }
-
-    /**
-     * [notifyUser] 手动操作给明确提示（成功「壁纸已更换」/失败
-     * 「壁纸更换失败」保留上一张）；每日自动轮换不弹窗只记日志。
-     */
-    private void refreshWallpaper(boolean manual, boolean notifyUser) {
-        applyWallpaperToHome();
-        if (wallpaperFetchBusy) {
-            if (notifyUser) toast("壁纸正在更换，稍等一下");
-            return;
-        }
-        boolean due = manual
-                ? settings.getWallpaperEnabled()
-                : V0214Logic.INSTANCE.shouldFetchWallpaper(
-                        settings.getWallpaperEnabled(),
-                        settings.getWallpaperMode(),
-                        settings.getWallpaperAttemptDate(), todayYmd());
-        if (!due) {
-            // 已是最新/自选模式：手动操作也给明确结果
-            String msg = V0215Logic.INSTANCE.wallpaperToast(
-                    notifyUser, wallpaperBitmap != null,
-                    wallpaperBitmap != null ? null : "还没有壁纸图");
-            if (msg != null) toast(msg);
-            return;
-        }
-        int idx = manual ? settings.getWallpaperManualIdx() : 0;
-        wallpaperFetchBusy = true;
-        new Thread(() -> {
-            String today = todayYmd();
-            try {
-                String json = ProxyHttp.INSTANCE.getText(
-                        V0214Logic.INSTANCE.bingApiUrl(idx),
-                        proxy.appRoute(),
-                        "Mozilla/5.0 (Linux; Android) zz/" + VERSION,
-                        256 * 1024);
-                String imageUrl = V0214Logic.INSTANCE
-                        .parseBingImageUrl(json);
-                String date = V0214Logic.INSTANCE.parseBingDate(json);
-                if (imageUrl == null) {
-                    throw new java.io.IOException("壁纸接口无图片");
-                }
-                byte[] bytes = ProxyHttp.INSTANCE.getBytes(
-                        imageUrl, proxy.appRoute(),
-                        "Mozilla/5.0 (Linux; Android) zz/" + VERSION,
-                        V0214Logic.WALLPAPER_MAX_BYTES,
-                        10_000, 20_000).getFirst();
-                if (bytes.length == 0) {
-                    throw new java.io.IOException("壁纸为空");
-                }
-                File out = new File(wallpaperCacheDir(),
-                        V0214Logic.INSTANCE.wallpaperFileName(
-                                date.isEmpty() ? today : date));
-                Files.write(out.toPath(), bytes);
-                trimWallpaperCache(out.getName());
-                handler.post(() -> {
-                    settings = copySettingsWallpaper(null,
-                            V0214Logic.WALLPAPER_MODE_BING, today,
-                            date.isEmpty() ? today : date, null);
-                    saveBrowserData();
-                    applyWallpaperToHome();
-                    log("[wallpaper] 已更新 " + out.getName()
-                            + " " + bytes.length + "B");
-                    String msg = V0215Logic.INSTANCE.wallpaperToast(
-                            notifyUser, true, null);
-                    if (msg != null) toast(msg);
-                });
-            } catch (Throwable e) {
-                log("[wallpaper] 拉取失败，沿用旧图: "
-                        + e.getMessage());
-                handler.post(() -> {
-                    // 记录尝试日期：失败当天不重试轰炸
-                    settings = copySettingsWallpaper(null, null,
-                            today, null, null);
-                    saveBrowserData();
-                    String msg = V0215Logic.INSTANCE.wallpaperToast(
-                            notifyUser, false,
-                            e.getMessage() != null
-                                    && e.getMessage().contains("无图片")
-                                    ? "壁纸接口无图片" : "网络问题");
-                    if (msg != null) toast(msg);
-                });
-            } finally {
-                wallpaperFetchBusy = false;
-            }
-        }, "wallpaper-fetch").start();
-    }
-
-    /** 必应壁纸只留最近几张，当前图永不删。 */
-    private void trimWallpaperCache(String keepName) {
-        File dir = wallpaperCacheDir();
-        File[] files = dir.listFiles();
-        if (files == null) return;
-        List<V0214Logic.CacheEntry> entries = new ArrayList<>();
-        for (File f : files) {
-            if (f.isFile()) {
-                entries.add(new V0214Logic.CacheEntry(
-                        f.getName(), f.length(), f.lastModified()));
-            }
-        }
-        Set<String> keep = new HashSet<>();
-        if (keepName != null) keep.add(keepName);
-        for (String name : V0214Logic.INSTANCE.evictionPlan(
-                entries, V0214Logic.WALLPAPER_KEEP,
-                Long.MAX_VALUE, keep)) {
-            File f = new File(dir, name);
-            if (V0214Logic.INSTANCE.isSafeCacheFile(dir, f)) {
-                f.delete();
-            }
-        }
-    }
-
-    /** 选相册图当壁纸：复制到 filesDir（清缓存不动它）。 */
-    private void pickCustomWallpaper() {
-        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
-        intent.setType("image/*");
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        try {
-            startActivityForResult(
-                    Intent.createChooser(intent, "选择壁纸图片"),
-                    REQ_WALLPAPER);
-        } catch (Exception e) {
-            toast(V0215Logic.INSTANCE.wallpaperToast(
-                    true, false, "打不开图片选择器"));
-        }
-    }
-
-    private void onCustomWallpaperPicked(Uri uri) {
-        new Thread(() -> {
-            try {
-                File out = wallpaperCustomFile();
-                // 先写临时文件，成功才替换，失败保留上一张自选壁纸
-                File tmp = new File(out.getParentFile(),
-                        out.getName() + ".tmp");
-                File parent = out.getParentFile();
-                if (parent != null && !parent.exists()) {
-                    parent.mkdirs();
-                }
-                long bytes;
-                try (InputStream in = getContentResolver()
-                        .openInputStream(uri);
-                     OutputStream os = new FileOutputStream(tmp)) {
-                    if (in == null) {
-                        throw new java.io.IOException("打不开图片");
-                    }
-                    bytes = V0213Logic.INSTANCE.copyStream(in, os);
-                }
-                if (bytes <= 0 || decodeWallpaper(tmp) == null) {
-                    tmp.delete();
-                    throw new java.io.IOException("这张图读不了");
-                }
-                if (!tmp.renameTo(out)) {
-                    tmp.delete();
-                    throw new java.io.IOException("保存壁纸失败");
-                }
-                handler.post(() -> {
-                    settings = copySettingsWallpaper(true,
-                            V0214Logic.WALLPAPER_MODE_CUSTOM,
-                            null, null, null);
-                    saveBrowserData();
-                    applyWallpaperToHome();
-                    toast(V0215Logic.INSTANCE.wallpaperToast(
-                            true, true, null));
-                    if ("settings".equals(currentListKind)) {
-                        showSettingsPage();
-                    }
-                });
-            } catch (Throwable e) {
-                log("[wallpaper] 自选壁纸失败: " + e.getMessage());
-                handler.post(() -> toast(V0215Logic.INSTANCE
-                        .wallpaperToast(true, false, e.getMessage())));
-            }
-        }, "wallpaper-custom").start();
-    }
-
     // ------------------------------------------------------------ 缓存 v0.2.14
 
     /** 目录递归总字节（只读统计，不删任何东西）。 */
@@ -7229,20 +6747,16 @@ public class MainActivity extends Activity {
         return total;
     }
 
-    /** 缓存分类占用（设置页显示）：网页/图标/翻译/壁纸/临时/日志。 */
+    /** 缓存分类占用（设置页显示）：网页/图标/翻译/临时/日志。 */
     private Map<String, Long> cacheBreakdown() {
         Map<String, Long> map = new LinkedHashMap<>();
         map.put("网页缓存", geckoWebCacheBytes()
                 + Math.max(0, dirBytes(getCacheDir())
                         - dirBytes(new File(getCacheDir(),
-                                V0214Logic.WALLPAPER_CACHE_DIR))
-                        - dirBytes(new File(getCacheDir(),
                                 V0213Logic.UPLOAD_CACHE_DIR))));
         map.put("网站图标", dirBytes(new File(getFilesDir(), "favicon")));
         map.put("翻译缓存",
                 new File(getFilesDir(), "translate-cache.json").length());
-        map.put("壁纸", dirBytes(new File(getCacheDir(),
-                V0214Logic.WALLPAPER_CACHE_DIR)));
         map.put("上传临时", dirBytes(new File(getCacheDir(),
                 V0213Logic.UPLOAD_CACHE_DIR)));
         File ext = getExternalFilesDir(null);
@@ -7275,8 +6789,8 @@ public class MainActivity extends Activity {
 
     /**
      * 一键清缓存：Gecko ALL_CACHES（不动 Cookie/登录）+ 图标/
-     * 翻译/壁纸缓存/上传临时/日志。不动书签/历史/节点/订阅，
-     * 不动已暂停下载 partial，不动自选壁纸。
+     * 翻译缓存/上传临时/日志。不动书签/历史/节点/订阅，
+     * 不动已暂停下载 partial。
      */
     private void confirmClearCache() {
         new Thread(() -> {
@@ -7321,8 +6835,6 @@ public class MainActivity extends Activity {
             }
             new File(getFilesDir(), "translate-cache.json").delete();
             deleteCacheDirContents(new File(getCacheDir(),
-                    V0214Logic.WALLPAPER_CACHE_DIR));
-            deleteCacheDirContents(new File(getCacheDir(),
                     V0213Logic.UPLOAD_CACHE_DIR));
             new File(getCacheDir(), "upload-test.html").delete();
             new File(getFilesDir(), BoxApplication.CRASH_LOG).delete();
@@ -7331,11 +6843,6 @@ public class MainActivity extends Activity {
                 toast("缓存已清理");
                 cacheSizeLabel = "计算中…";
                 refreshCacheSizeLabel();
-                // 必应壁纸缓存清了：允许今天重新拉一张
-                settings = copySettingsWallpaper(null, null, "",
-                        null, null);
-                saveBrowserData();
-                refreshWallpaper(false);
                 if ("settings".equals(currentListKind)) {
                     showSettingsPage();
                 }
@@ -7385,20 +6892,35 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 启动自动维护（后台一次，不轮询）：上传临时 >24h、壁纸留
-     * 最近 3 张、favicon 超限删最旧、翻译缓存瘦身、崩溃日志
+     * v0.2.26 壁纸移除：启动时清理老版本壁纸文件（必应缓存
+     * cacheDir/wallpaper 与相册自选 filesDir/wallpaper-custom，
+     * 只删这两个确切目录，逐个文件过路径安全闸）。目录删掉
+     * 后后续启动无事可做，天然只清一次。
+     */
+    private void cleanLegacyWallpaperFiles() {
+        for (File dir : new File[]{
+                new File(getCacheDir(), "wallpaper"),
+                new File(getFilesDir(), "wallpaper-custom")}) {
+            if (!dir.exists()) continue;
+            deleteCacheDirContents(dir);
+            dir.delete();
+        }
+    }
+
+    /**
+     * 启动自动维护（后台一次，不轮询）：老壁纸缓存文件清理
+     * （v0.2.26 壁纸移除后一次性删旧目录）、上传临时 >24h、
+     * favicon 超限删最旧、翻译缓存瘦身、崩溃日志
      * 超限清、下载残留按规则清。只动明确缓存，防误删见
      * V0214Logic.isSafeCacheFile / shouldCleanPartial。
      */
     private void runCacheMaintenance() {
         new Thread(() -> {
             try {
+                cleanLegacyWallpaperFiles();
                 File uploadDir = new File(getCacheDir(),
                         V0213Logic.UPLOAD_CACHE_DIR);
                 if (uploadDir.exists()) cleanStaleUploadCache(uploadDir);
-                File current = currentWallpaperFile();
-                trimWallpaperCache(current != null
-                        ? current.getName() : null);
                 trimFaviconCache();
                 synchronized (translateCache) {
                     LinkedHashMap<String, String> trimmed =

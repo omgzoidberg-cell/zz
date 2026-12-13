@@ -4,10 +4,8 @@ import com.diga.gecko.core.V0214Logic
 import com.diga.gecko.core.V0215Logic
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.awt.image.BufferedImage
 import java.io.File
 
 class V0215LogicTest {
@@ -90,80 +88,23 @@ class V0215LogicTest {
     }
 
     @Test
-    fun wallpaperFullscreenMarginsAndChrome() {
-        val m = V0215Logic.wallpaperMargins(0, 80, 0, 60)
-        assertEquals(0, m[0]); assertEquals(-80, m[1])
-        assertEquals(0, m[2]); assertEquals(-60, m[3])
-        // 仅主页+壁纸+浏览器页半透明；网页页/关壁纸不透明
-        assertTrue(V0215Logic.chromeTranslucent(true, true, true))
-        assertFalse(V0215Logic.chromeTranslucent(true, false, true))
-        assertFalse(V0215Logic.chromeTranslucent(false, true, true))
-        assertFalse(V0215Logic.chromeTranslucent(true, true, false))
-        assertTrue(V0215Logic.wallpaperSettingsOnHomeOnly())
-    }
-
-    @Test
-    fun chromeContrastPixelSample() {
-        // 栏白字在纯白/纯黑壁纸最坏情况下对比度 >= 4.5
-        assertTrue(
-            V0215Logic.contrastOnWallpaper(
-                V0215Logic.chromeGlassTextColor(), 0xFFFFFFFF.toInt(),
-            ) >= 4.5,
-        )
-        assertTrue(
-            V0215Logic.contrastOnWallpaper(
-                V0215Logic.chromeGlassTextColor(), 0xFF000000.toInt(),
-            ) >= 4.5,
-        )
-        assertTrue(V0215Logic.worstChipContrast(true) >= 4.5)
-        assertTrue(V0215Logic.worstChipContrast(false) >= 4.5)
-        // 像素级：白壁纸+遮罩+半透明栏叠加采样，确实压暗
-        val img = BufferedImage(10, 10, BufferedImage.TYPE_INT_ARGB)
-        val g = img.createGraphics()
-        g.color = java.awt.Color(255, 255, 255); g.fillRect(0, 0, 10, 10)
-        g.color = java.awt.Color(0, 0, 0, V0214Logic.WALLPAPER_SCRIM_ALPHA)
-        g.fillRect(0, 0, 10, 10)
-        val bar = V0215Logic.chromeGlassColor()
-        g.color = java.awt.Color(
-            (bar shr 16) and 0xFF, (bar shr 8) and 0xFF, bar and 0xFF,
-            (bar ushr 24) and 0xFF,
-        )
-        g.fillRect(0, 0, 10, 10)
-        g.dispose()
-        val gray = (img.getRGB(5, 5) shr 16) and 0xFF
-        assertTrue("bar gray=$gray", gray in 55..80)
-        // 纯色模式 chip 深浅文字可读
+    fun chipContrastOnSolidTheme() {
+        // 纯色主题（v0.2.26 壁纸移除）：chip 文字在深/浅底
+        // 与当前/非当前 chip 底上对比度 >= 4.5
         for (dark in listOf(false, true)) {
             val bg = if (dark) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
-            val chip = V0214Logic.compositeOver(
-                V0215Logic.chipColor(true, false, dark), bg,
-            )
-            assertTrue(
-                V0214Logic.contrastRatio(
-                    V0215Logic.chipTextColor(true, false, dark), chip,
-                ) >= 4.5,
-            )
+            for (active in listOf(true, false)) {
+                val chip = V0214Logic.compositeOver(
+                    V0215Logic.chipColor(active, dark), bg,
+                )
+                assertTrue(
+                    "dark=$dark active=$active",
+                    V0214Logic.contrastRatio(
+                        V0215Logic.chipTextColor(active, dark), chip,
+                    ) >= 4.5,
+                )
+            }
         }
-    }
-
-    @Test
-    fun wallpaperToastWording() {
-        // 手动成功/失败明确提示，失败保留上一张
-        assertEquals("壁纸已更换", V0215Logic.wallpaperToast(true, true, null))
-        assertEquals(
-            "壁纸更换失败：网络问题，已保留上一张",
-            V0215Logic.wallpaperToast(true, false, "网络问题"),
-        )
-        assertEquals(
-            "壁纸更换失败，已保留上一张",
-            V0215Logic.wallpaperToast(true, false, null),
-        )
-        // 每日自动轮换不弹窗
-        assertNull(V0215Logic.wallpaperToast(false, true, null))
-        assertNull(V0215Logic.wallpaperToast(false, false, "网络问题"))
-        val src = mainSrc()
-        assertTrue(src.contains("wallpaperToast("))
-        assertTrue(src.contains("refreshWallpaper(false, true)"))
     }
 
     @Test
@@ -172,13 +113,16 @@ class V0215LogicTest {
         assertTrue(src.contains("refreshTabStrip()"))
         assertTrue(src.contains("showAddressOverlay()"))
         assertTrue(src.contains("hideAddressOverlay()"))
-        assertTrue(src.contains("showWallpaperMenu()"))
+        // v0.2.26 无壁纸入口/全屏层，栏回纯色
+        assertFalse(src.contains("showWallpaperMenu"))
+        assertFalse(src.contains("applyWallpaperMargins"))
+        assertFalse(src.contains("wallpaperView"))
         assertTrue(src.contains("applyChromeStyle()"))
-        assertTrue(src.contains("applyWallpaperMargins()"))
-        assertTrue(src.contains("\"0.2.25\""))
-        // 底部不再有多标签图标，设置页不再有壁纸开关行
+        assertTrue(src.contains("\"0.2.26\""))
+        // 底部不再有多标签图标，主页/设置都无壁纸入口
         assertFalse(src.contains("bottomIcon(\"▢\""))
         assertFalse(src.contains("viaSwitchRow(\"主页壁纸\""))
+        assertFalse(src.contains("\"壁纸\""))
         // 主页大搜索框保留
         assertTrue(src.contains("搜索或输入网址"))
     }

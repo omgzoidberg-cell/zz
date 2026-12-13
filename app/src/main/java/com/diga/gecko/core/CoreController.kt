@@ -613,6 +613,9 @@ object CoreController : PlatformInterface, CommandServerHandler {
 
     override fun underNetworkExtension(): Boolean = false
 
+    // sing-box 新增接口：非 App Store 构建
+    override fun underAppStore(): Boolean = false
+
     override fun includeAllNetworks(): Boolean = false
 
     override fun readWIFIState(): WIFIState = WIFIState("", "")

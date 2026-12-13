@@ -126,6 +126,44 @@ class V0211LogicTest {
         return null
     }
 
+    /** 路由规则下标：按匹配字段找第一条，找不到 -1。 */
+    private fun routeRuleIndex(
+        config: JSONObject,
+        match: (JSONObject) -> Boolean,
+    ): Int {
+        val rules = config.getJSONObject("route").getJSONArray("rules")
+        for (i in 0 until rules.length()) {
+            if (match(rules.getJSONObject(i))) return i
+        }
+        return -1
+    }
+
+    private fun dnsServerDetour(config: JSONObject, tag: String): String? {
+        val servers = config.getJSONObject("dns").getJSONArray("servers")
+        for (i in 0 until servers.length()) {
+            val srv = servers.getJSONObject(i)
+            if (srv.optString("tag") == tag) {
+                return srv.optString("detour").takeIf { it.isNotEmpty() }
+            }
+        }
+        return null
+    }
+
+    /** DNS 规则里某匹配的 evaluate 主 server tag。 */
+    private fun dnsEvalServer(
+        config: JSONObject,
+        match: (JSONObject) -> Boolean,
+    ): String? {
+        val rules = config.getJSONObject("dns").getJSONArray("rules")
+        for (i in 0 until rules.length()) {
+            val r = rules.getJSONObject(i)
+            if (r.optString("action") == "evaluate" && match(r)) {
+                return r.optString("server")
+            }
+        }
+        return null
+    }
+
     @Test
     fun chainOffConfigIdenticalToDefault() {
         // 链式关（显式 false）与旧版默认参数生成的配置逐字一致，
@@ -162,34 +200,85 @@ class V0211LogicTest {
 
     @Test
     fun chainOnDetourDnsAndRoutingPerMode() {
-        // 分流+链：国外出站 detour 国内，国内规则直连，其余走链，
-        // 远程 DNS detour 主出站（跟落地走整链）
+        // 分流+链（v0.2.26）：国外出站 detour 国内，国内规则
+        // 只走国内节点一跳（不再直连），其余走链；国内域名
+        // 解析走国内节点一跳 DNS，国外/谷歌远程解析走整链
         val split = build(side(RouteMode.SPLIT, chain = true))
         assertEquals(
             "browser-proxy-cn",
             outbound(split, "browser-proxy")!!.getString("detour"),
         )
         assertNotNull(outbound(split, "browser-proxy-cn"))
-        assertEquals("direct", cnRuleOutbound(split))
-        val dnsServers = split.getJSONObject("dns").getJSONArray("servers")
-        var remoteDetour: String? = null
-        for (i in 0 until dnsServers.length()) {
-            val s = dnsServers.getJSONObject(i)
-            if (s.optString("tag") == "remote-browser") {
-                remoteDetour = s.optString("detour")
-            }
+        assertEquals("browser-proxy-cn", cnRuleOutbound(split))
+        assertEquals("browser-proxy", finalInboundOutbound(split))
+        // DNS server detour：远程（国外）走链、国内走国内一跳
+        assertEquals(
+            "browser-proxy", dnsServerDetour(split, "remote-browser"),
+        )
+        assertEquals(
+            "browser-proxy-cn",
+            dnsServerDetour(split, "remote-browser-cn"),
+        )
+        assertEquals(
+            "browser-proxy-cn",
+            dnsServerDetour(split, "remote-browser-cn-backup"),
+        )
+        // DNS 规则：谷歌强制远程、国内走国内 DNS、其余远程
+        assertEquals(
+            "remote-browser",
+            dnsEvalServer(split) { it.has("domain_suffix") },
+        )
+        assertEquals(
+            "remote-browser-cn",
+            dnsEvalServer(split) {
+                it.optString("rule_set") == "geosite-cn"
+            },
+        )
+        // 路由规则顺序：私有直连 -> 谷歌强制国外（链）->
+        // 国内规则（国内一跳）-> 兜底（链）
+        val privateIdx = routeRuleIndex(split) {
+            it.optBoolean("ip_is_private", false)
         }
-        assertEquals("browser-proxy", remoteDetour)
+        val googleIdx = routeRuleIndex(split) { it.has("domain_suffix") }
+        val cnIdx = routeRuleIndex(split) { it.has("rule_set") }
+        val finalIdx = routeRuleIndex(split) {
+            it.optString("inbound") == "browser-in" && it.length() == 2
+        }
+        assertTrue("私有规则缺失", privateIdx >= 0)
+        assertTrue("谷歌规则须在国内规则之前", googleIdx in 0 until cnIdx)
+        assertTrue("私有直连须在国内规则之前", privateIdx < cnIdx)
+        assertTrue("兜底须在国内规则之后", finalIdx > cnIdx)
+        val rules = split.getJSONObject("route").getJSONArray("rules")
+        assertEquals(
+            "direct", rules.getJSONObject(privateIdx).optString("outbound"),
+        )
+        assertEquals(
+            "browser-proxy",
+            rules.getJSONObject(googleIdx).optString("outbound"),
+        )
+        assertEquals(
+            "browser-proxy-cn",
+            rules.getJSONObject(cnIdx).optString("outbound"),
+        )
 
-        // 自动+链：国内规则走国内节点（不进链），其余走链
+        // 自动+链：国内规则走国内节点（不进链），其余走链，
+        // 国内 DNS 同样走国内一跳
         val auto = build(side(RouteMode.AUTO, chain = true))
         assertEquals(
             "browser-proxy-cn",
             outbound(auto, "browser-proxy")!!.getString("detour"),
         )
         assertEquals("browser-proxy-cn", cnRuleOutbound(auto))
+        assertEquals("browser-proxy", finalInboundOutbound(auto))
+        assertEquals(
+            "remote-browser-cn",
+            dnsEvalServer(auto) {
+                it.optString("rule_set") == "geosite-cn"
+            },
+        )
 
-        // 全局+链：无国内分流规则，全部（除私有地址）走链
+        // 全局+链：无国内分流规则，全部（除私有地址）走链，
+        // 无国内 DNS（全部远程解析走链）
         val global = build(side(RouteMode.GLOBAL, chain = true))
         assertEquals(
             "browser-proxy-cn",
@@ -197,6 +286,36 @@ class V0211LogicTest {
         )
         assertNull(cnRuleOutbound(global))
         assertEquals("browser-proxy", finalInboundOutbound(global))
+        assertNull(dnsServerDetour(global, "remote-browser-cn"))
+        val gPrivateIdx = routeRuleIndex(global) {
+            it.optBoolean("ip_is_private", false)
+        }
+        assertTrue(gPrivateIdx >= 0)
+        assertEquals(
+            "direct",
+            global.getJSONObject("route").getJSONArray("rules")
+                .getJSONObject(gPrivateIdx).optString("outbound"),
+        )
+
+        // 非链式不破坏：分流国内直连+本地解析，自动国内走
+        // 国内节点（原有行为），且无国内 DNS server
+        val splitOff = build(side(RouteMode.SPLIT, chain = false))
+        assertEquals("direct", cnRuleOutbound(splitOff))
+        assertEquals(
+            "local",
+            dnsEvalServer(splitOff) {
+                it.optString("rule_set") == "geosite-cn"
+            },
+        )
+        assertNull(dnsServerDetour(splitOff, "remote-browser-cn"))
+        val autoOff = build(side(RouteMode.AUTO, chain = false))
+        assertEquals("browser-proxy-cn", cnRuleOutbound(autoOff))
+        assertEquals(
+            "local",
+            dnsEvalServer(autoOff) {
+                it.optString("rule_set") == "geosite-cn"
+            },
+        )
 
         // 双开各自独立：浏览器链开、系统链关，系统出站无 detour
         val dual = build(
@@ -352,7 +471,7 @@ class V0211LogicTest {
                 "workspace/diga-gecko/app/src/main/java/com/diga/gecko/" +
                     "MainActivity.java"),
         ).firstOrNull { it.exists() }?.readText() ?: return
-        assertTrue(main.contains("VERSION = \"0.2.25\""))
+        assertTrue(main.contains("VERSION = \"0.2.26\""))
         // v0.2.20 混合式：状态卡总开关+范围三段，底部三列去掉
         assertTrue(main.contains("buildStatusCard"))
         assertTrue(main.contains("buildScopeSegments"))

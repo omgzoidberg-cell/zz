@@ -1,15 +1,12 @@
 package com.diga.gecko
 
 import com.diga.gecko.core.V0214Logic
-import com.diga.gecko.data.BrowserSettings
 import com.diga.gecko.data.BrowserState
 import com.diga.gecko.data.BrowserStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.awt.image.BufferedImage
 import java.io.File
 
 class V0214LogicTest {
@@ -21,126 +18,6 @@ class V0214LogicTest {
             "workspace/diga-gecko/app/src/main/java/com/diga/gecko/MainActivity.java",
         ),
     ).firstOrNull { it.exists() }?.readText() ?: ""
-
-    // ------------------------------------------------ 壁纸判定
-
-    @Test
-    fun wallpaperFetchDecision() {
-        // 开 + 必应 + 今天没拉过 -> 拉
-        assertTrue(
-            V0214Logic.shouldFetchWallpaper(
-                true, "BING", "20261212", "20261213",
-            ),
-        )
-        // 今天已尝试（含失败）-> 不重试轰炸
-        assertFalse(
-            V0214Logic.shouldFetchWallpaper(
-                true, "BING", "20261213", "20261213",
-            ),
-        )
-        // 关 / 自选模式 -> 不拉
-        assertFalse(
-            V0214Logic.shouldFetchWallpaper(
-                false, "BING", "", "20261213",
-            ),
-        )
-        assertFalse(
-            V0214Logic.shouldFetchWallpaper(
-                true, "CUSTOM", "", "20261213",
-            ),
-        )
-        // 手动换一张 idx 循环 0..7
-        assertEquals(1, V0214Logic.nextManualIdx(0))
-        assertEquals(0, V0214Logic.nextManualIdx(7))
-        assertTrue(V0214Logic.bingApiUrl(99).contains("idx=7"))
-        assertTrue(V0214Logic.bingApiUrl(-1).contains("idx=0"))
-    }
-
-    @Test
-    fun bingParse() {
-        val json = """{"images":[{"url":"/th?id=OHR.Test_1920x1080.jpg",""" +
-            """"urlbase":"/th?id=OHR.Test","enddate":"20261213"}]}"""
-        assertEquals(
-            "https://www.bing.com/th?id=OHR.Test_1920x1080.jpg",
-            V0214Logic.parseBingImageUrl(json),
-        )
-        assertEquals("20261213", V0214Logic.parseBingDate(json))
-        // 无 url 时用 urlbase 拼
-        val baseOnly =
-            """{"images":[{"urlbase":"/th?id=OHR.X","enddate":"20261212"}]}"""
-        assertEquals(
-            "https://www.bing.com/th?id=OHR.X_1920x1080.jpg",
-            V0214Logic.parseBingImageUrl(baseOnly),
-        )
-        // 坏数据不崩、返回 null/空（沿用旧图不白屏）
-        assertNull(V0214Logic.parseBingImageUrl("not json"))
-        assertNull(V0214Logic.parseBingImageUrl("""{"images":[]}"""))
-        assertEquals("", V0214Logic.parseBingDate("{}"))
-        assertEquals(
-            "bing-20261213.jpg",
-            V0214Logic.wallpaperFileName("20261213"),
-        )
-        assertEquals(
-            "bing-latest.jpg",
-            V0214Logic.wallpaperFileName("../evil"),
-        )
-    }
-
-    @Test
-    fun wallpaperContrastOnWorstCase() {
-        // 最坏情况壁纸纯白：遮罩后白字对比度须 >= 4.5
-        val scrimmedWhite = V0214Logic.compositeOver(
-            V0214Logic.wallpaperScrimColor(), 0xFFFFFFFF.toInt(),
-        )
-        assertTrue(
-            V0214Logic.contrastRatio(
-                V0214Logic.wallpaperTextColor(), scrimmedWhite,
-            ) >= 4.5,
-        )
-        // 壁纸纯黑时白字更不用说
-        val scrimmedBlack = V0214Logic.compositeOver(
-            V0214Logic.wallpaperScrimColor(), 0xFF000000.toInt(),
-        )
-        assertTrue(
-            V0214Logic.contrastRatio(
-                V0214Logic.wallpaperTextColor(), scrimmedBlack,
-            ) >= 4.5,
-        )
-        // 毛玻璃深浅两模式：玻璃色叠纯白/纯黑壁纸上文字都可读
-        for (dark in listOf(false, true)) {
-            for (wall in listOf(0xFFFFFFFF.toInt(), 0xFF000000.toInt())) {
-                val glass = V0214Logic.compositeOver(
-                    V0214Logic.wallpaperGlassColor(dark), wall,
-                )
-                assertTrue(
-                    "dark=$dark wall=$wall",
-                    V0214Logic.contrastRatio(
-                        V0214Logic.wallpaperGlassTextColor(dark), glass,
-                    ) >= 4.5,
-                )
-            }
-        }
-        // 像素级：遮罩画到白底上采样，确实压暗到预期灰
-        val img = BufferedImage(10, 10, BufferedImage.TYPE_INT_ARGB)
-        val g = img.createGraphics()
-        g.color = java.awt.Color(255, 255, 255)
-        g.fillRect(0, 0, 10, 10)
-        g.color = java.awt.Color(0, 0, 0, V0214Logic.WALLPAPER_SCRIM_ALPHA)
-        g.fillRect(0, 0, 10, 10)
-        g.dispose()
-        val px = img.getRGB(5, 5)
-        val gray = (px shr 16) and 0xFF
-        assertTrue("scrim gray=$gray", gray in 95..110)
-    }
-
-    @Test
-    fun decodeSample() {
-        assertEquals(2, V0214Logic.decodeSampleSize(1080, 1920))
-        assertEquals(1, V0214Logic.decodeSampleSize(900, 1600))
-        assertEquals(4, V0214Logic.decodeSampleSize(2160, 3840))
-        assertEquals(4, V0214Logic.decodeSampleSize(6000, 4000))
-        assertEquals(1, V0214Logic.decodeSampleSize(0, 0))
-    }
 
     // ------------------------------------------------ 缓存上限
 
@@ -174,7 +51,7 @@ class V0214LogicTest {
             listOf("f1", "f2", "f3"),
             V0214Logic.evictionPlan(entries, 99, 250L),
         )
-        // 受保护的永不删（当前壁纸/已暂停下载）
+        // 受保护的永不删（已暂停下载）
         assertEquals(
             listOf("f2", "f3"),
             V0214Logic.evictionPlan(
@@ -185,8 +62,6 @@ class V0214LogicTest {
         assertTrue(
             V0214Logic.evictionPlan(entries, 5, 500L).isEmpty(),
         )
-        // 壁纸只留 3 张
-        assertEquals(3, V0214Logic.WALLPAPER_KEEP)
     }
 
     @Test
@@ -279,7 +154,9 @@ class V0214LogicTest {
     // ------------------------------------------------ 持久化与接线
 
     @Test
-    fun wallpaperSettingsPersist() {
+    fun legacyWallpaperFieldsIgnored() {
+        // v0.2.26 壁纸移除：老 browser.json 里的 wallpaper*
+        // 字段加载忽略不崩溃，回写不再出现
         val dir = File(
             System.getProperty("java.io.tmpdir"),
             "zz-store-test-${System.nanoTime()}",
@@ -287,26 +164,18 @@ class V0214LogicTest {
         dir.mkdirs()
         try {
             val file = File(dir, "browser.json")
-            val store = BrowserStore(file)
-            val settings = BrowserSettings(
-                wallpaperEnabled = false,
-                wallpaperMode = "CUSTOM",
-                wallpaperAttemptDate = "20261213",
-                wallpaperDate = "20261212",
-                wallpaperManualIdx = 3,
+            file.writeText(
+                """{"settings":{"darkTheme":true,""" +
+                    """"wallpaperEnabled":true,"wallpaperMode":"CUSTOM",""" +
+                    """"wallpaperAttemptDate":"20261213",""" +
+                    """"wallpaperDate":"20261212","wallpaperManualIdx":3}}""",
             )
-            store.save(BrowserState(settings = settings))
-            val loaded = store.load().settings
-            assertFalse(loaded.wallpaperEnabled)
-            assertEquals("CUSTOM", loaded.wallpaperMode)
-            assertEquals("20261213", loaded.wallpaperAttemptDate)
-            assertEquals("20261212", loaded.wallpaperDate)
-            assertEquals(3, loaded.wallpaperManualIdx)
-            // 老数据无壁纸字段：默认开必应
-            file.writeText("""{"settings":{}}""")
-            val legacy = store.load().settings
-            assertTrue(legacy.wallpaperEnabled)
-            assertEquals("BING", legacy.wallpaperMode)
+            val store = BrowserStore(file)
+            val loaded = store.load()
+            assertTrue(loaded.settings.darkTheme)
+            store.save(loaded)
+            val rewritten = file.readText()
+            assertFalse(rewritten.contains("wallpaper"))
         } finally {
             dir.deleteRecursively()
         }
@@ -316,13 +185,12 @@ class V0214LogicTest {
     fun mainWiring() {
         val src = mainSrc()
         assertTrue(src.isNotEmpty())
-        // 壁纸：拉取走 appRoute、失败记录日期、设置入口齐
-        assertTrue(src.contains("refreshWallpaper(false)"))
-        assertTrue(src.contains("proxy.appRoute()"))
-        assertTrue(src.contains("主页壁纸"))
-        assertTrue(src.contains("换一张壁纸"))
-        assertTrue(src.contains("用相册图片当壁纸"))
-        assertTrue(src.contains("REQ_WALLPAPER"))
+        // v0.2.26 无壁纸入口/菜单/取图，只剩启动清理老文件
+        assertFalse(src.contains("showWallpaperMenu"))
+        assertFalse(src.contains("refreshWallpaper"))
+        assertFalse(src.contains("REQ_WALLPAPER"))
+        assertFalse(src.contains("\"壁纸\""))
+        assertTrue(src.contains("cleanLegacyWallpaperFiles()"))
         // 缓存：占用显示、一键清理用 ALL_CACHES（不动 Cookie）、
         // 启动维护、partial 保护
         assertTrue(src.contains("缓存占用"))
@@ -330,7 +198,7 @@ class V0214LogicTest {
         assertTrue(src.contains("runCacheMaintenance()"))
         assertTrue(src.contains("cleanOrphanPartials()"))
         assertTrue(src.contains("shouldCleanPartial"))
-        // 版本号
-        assertTrue(src.contains("\"0.2.25\""))
+        // 版本号（父级统一升版，本线不改）
+        assertTrue(src.contains("\"0.2.26\""))
     }
 }

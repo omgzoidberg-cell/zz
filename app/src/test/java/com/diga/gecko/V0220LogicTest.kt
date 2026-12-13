@@ -146,10 +146,21 @@ class V0220LogicTest {
             V0220Logic.subscriptionEntrySubtitle(2, 36, true)
                 .contains("36 个节点"),
         )
-        assertEquals("代理", V0220Logic.homeProxyStatus(ProxyScope.OFF))
-        assertEquals(
-            "代理 · 全局", V0220Logic.homeProxyStatus(ProxyScope.SYSTEM),
-        )
+        // 主页代理入口只显示「代理」两个字，不带范围后缀；
+        // 开/关靠图标颜色区分（开=代理红，关=灰）
+        for (scope in ProxyScope.values()) {
+            assertEquals("代理", V0220Logic.homeProxyStatus(scope))
+        }
+        for (dark in listOf(false, true)) {
+            assertTrue(
+                V0220Logic.homeProxyIconColor(ProxyScope.BROWSER, dark) !=
+                    V0220Logic.homeProxyIconColor(ProxyScope.OFF, dark),
+            )
+            assertEquals(
+                V0220Logic.homeProxyIconColor(ProxyScope.BROWSER, dark),
+                V0220Logic.homeProxyIconColor(ProxyScope.SYSTEM, dark),
+            )
+        }
     }
 
     // ------------------------------------------------ 布局/渲染
@@ -275,14 +286,14 @@ class V0220LogicTest {
 
     @Test
     fun versionBumped() {
-        assertTrue(main.contains("VERSION = \"0.2.25\""))
+        assertTrue(main.contains("VERSION = \"0.2.26\""))
         val gradle = src("app/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 29"))
-        assertTrue(gradle.contains("versionName = \"0.2.25\""))
+        assertTrue(gradle.contains("versionCode = 30"))
+        assertTrue(gradle.contains("versionName = \"0.2.26\""))
         val manual = src("manual-build.py")
-        assertTrue(manual.contains("\"--version-code\", \"29\""))
-        assertTrue(manual.contains("\"--version-name\", \"0.2.25\""))
-        assertTrue(manual.contains("VERSION_CODE = 29"))
-        assertTrue(manual.contains("VERSION_NAME = \"0.2.25\""))
+        assertTrue(manual.contains("\"--version-code\", \"30\""))
+        assertTrue(manual.contains("\"--version-name\", \"0.2.26\""))
+        assertTrue(manual.contains("VERSION_CODE = 30"))
+        assertTrue(manual.contains("VERSION_NAME = \"0.2.26\""))
     }
 }

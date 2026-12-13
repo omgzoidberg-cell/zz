@@ -16,7 +16,7 @@ import org.junit.Test
 import java.io.File
 
 /**
- * v0.2.25：完整移除 BT/磁力（迪迦决定不要了）。
+ * v0.2.26：完整移除 BT/磁力（迪迦决定不要了）。
  * libtorrent 依赖与 .so、下载页磁力/种子入口、磁力拦截、
  * BT 任务列表/状态机、bt-in 入站、BT 前台服务与相关
  * 权限/文件全部删除；普通下载（Via 列表、暂停续传、
@@ -214,21 +214,21 @@ class V0225LogicTest {
 
     @Test
     fun versionBumped() {
-        assertTrue(main.contains("VERSION = \"0.2.25\""))
+        assertTrue(main.contains("VERSION = \"0.2.26\""))
         val gradle = src("app/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 29"))
-        assertTrue(gradle.contains("versionName = \"0.2.25\""))
+        assertTrue(gradle.contains("versionCode = 30"))
+        assertTrue(gradle.contains("versionName = \"0.2.26\""))
         val manual = src("manual-build.py")
-        assertTrue(manual.contains("\"--version-code\", \"29\""))
-        assertTrue(manual.contains("\"--version-name\", \"0.2.25\""))
-        assertTrue(manual.contains("VERSION_CODE = 29"))
-        assertTrue(manual.contains("VERSION_NAME = \"0.2.25\""))
+        assertTrue(manual.contains("\"--version-code\", \"30\""))
+        assertTrue(manual.contains("\"--version-name\", \"0.2.26\""))
+        assertTrue(manual.contains("VERSION_CODE = 30"))
+        assertTrue(manual.contains("VERSION_NAME = \"0.2.26\""))
         // 不瘦身：d8 原样、omni 不裁剪（同 v0.2.21 打包）
         assertTrue(manual.contains("com.android.tools.r8.D8"))
         assertFalse(manual.contains("--pg-conf"))
         assertFalse(manual.contains("trim_omni(omni)"))
         val verify = src("verify-apk.sh")
-        assertTrue(verify.contains("'0.2.25'"))
+        assertTrue(verify.contains("'0.2.26'"))
         assertTrue(verify.contains("添加磁力链接"))
     }
 }

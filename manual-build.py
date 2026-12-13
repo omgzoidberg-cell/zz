@@ -234,8 +234,8 @@ def main():
                 "--java", f"{WORK}/gen",
                 "--min-sdk-version", "26",
                 "--target-sdk-version", "36",
-                "--version-code", "29",
-                "--version-name", "0.2.25",
+                "--version-code", "30",
+                "--version-name", "0.2.26",
                 "--auto-add-overlay"]
     if extra_packages:
         link_cmd += ["--extra-packages", extra_packages]
@@ -251,8 +251,8 @@ public final class BuildConfig {
   public static final boolean DEBUG = false;
   public static final String APPLICATION_ID = "com.diga.gecko";
   public static final String BUILD_TYPE = "release";
-  public static final int VERSION_CODE = 29;
-  public static final String VERSION_NAME = "0.2.25";
+  public static final int VERSION_CODE = 30;
+  public static final String VERSION_NAME = "0.2.26";
 }
 """)
 
@@ -312,7 +312,7 @@ public final class BuildConfig {
          "--lib", ANDROID_JAR, "--min-api", "26",
          "--output", f"{WORK}/dex", f"@{WORK}/d8-inputs.txt"])
 
-    # ---- 不瘦身：omni.ja 原样（v0.2.25 去 BT 后同 v0.2.21 打包）
+    # ---- 不瘦身：omni.ja 原样（v0.2.26 去 BT 后同 v0.2.21 打包）
 
     # ---- 组装 APK：resources.apk + dex + assets/lib（默认压缩）
     unsigned = f"{WORK}/unsigned.apk"

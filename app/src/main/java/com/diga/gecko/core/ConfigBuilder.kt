@@ -25,8 +25,10 @@ object ConfigBuilder {
         val direct: Boolean = false,
         /**
          * v0.2.11 链式代理（国内前置→国外落地），默认关。
-         * 关时生成配置与旧版一致；开时走国外的流量经国内节点
-         * detour 到国外节点出口，国内流量按模式直连/走国内节点。
+         * 关时生成配置与 v0.2.25 一致；开时分流/自动模式国内
+         * 流量只走国内节点一跳（不直连、不进链），国外流量经
+         * 国内节点 detour 到国外节点出口；全局模式全部走链。
+         * 私有/局域网地址任何模式都直连。
          */
         val chainEnabled: Boolean = false,
     )
@@ -41,6 +43,10 @@ object ConfigBuilder {
         val cnTag: String = "${side.name.lowercase()}-proxy-cn"
         val remoteDnsTag: String = V0218Logic.remoteDnsTag(side)
         val remoteBackupDnsTag: String = V0218Logic.remoteBackupDnsTag(side)
+        // 链式分流/自动时国内域名解析走国内节点一跳的 DNS tag
+        // （detour 指向 cnTag，与国内流量出站一致，不直连解析）
+        val cnDnsTag: String = "remote-${side.name.lowercase()}-cn"
+        val cnBackupDnsTag: String = "remote-${side.name.lowercase()}-cn-backup"
         // 自动模式：国内流量走国内节点，国外流量走国外节点；
         // 没指定两个节点时退回分流（同旧版）
         val direct: Boolean = config.direct
@@ -141,6 +147,24 @@ object ConfigBuilder {
                             V0218Logic.REMOTE_BACKUP_DOH_NAME,
                             side.proxyTag,
                         ))
+                        // 链式 + 分流/自动：国内域名解析与国内流量
+                        // 一致，只走国内节点一跳（detour=cnTag，
+                        // 不进链、不直连）；国外/谷歌解析仍走上面
+                        // detour=proxyTag 的远程 DNS（整链）。
+                        if (side.chain && side.split) {
+                            put(dohServer(
+                                side.cnDnsTag,
+                                V0218Logic.REMOTE_DOH_SERVER,
+                                V0218Logic.REMOTE_DOH_NAME,
+                                side.cnTag,
+                            ))
+                            put(dohServer(
+                                side.cnBackupDnsTag,
+                                V0218Logic.REMOTE_BACKUP_DOH_SERVER,
+                                V0218Logic.REMOTE_BACKUP_DOH_NAME,
+                                side.cnTag,
+                            ))
+                        }
                     }
                     // 本地 DNS 主+备直连加密 DoH（v0.2.18 从明文 UDP
                     // 改加密）：解析节点域名（default_domain_resolver）
@@ -194,11 +218,16 @@ object ConfigBuilder {
                                 JSONArray(V0221Logic.GOOGLE_PLAY_FORCE_SUFFIXES),
                             )
                         }
-                        // 国内域名本地加密解析（主备），不进节点
+                        // 国内域名解析：链式时走国内节点一跳的
+                        // DNS（与国内流量出站一致）；非链式沿用
+                        // 本地加密解析（主备），不进节点。
+                        // 谷歌规则在上方，排在本规则之前。
                         addDnsFallbackRules(
                             dnsRules, side.inboundTag,
-                            primaryTag = V0218Logic.LOCAL_DNS_TAG,
-                            backupTag = V0218Logic.LOCAL_BACKUP_DNS_TAG,
+                            primaryTag = if (side.chain) side.cnDnsTag
+                                else V0218Logic.LOCAL_DNS_TAG,
+                            backupTag = if (side.chain) side.cnBackupDnsTag
+                                else V0218Logic.LOCAL_BACKUP_DNS_TAG,
                             evalTag = "eval-cn-${side.side.name.lowercase()}",
                         ) {
                             put("rule_set", "geosite-cn")
@@ -383,13 +412,24 @@ object ConfigBuilder {
                                 )
                                 put("outbound", side.proxyTag)
                             })
+                            // 国内规则出站：自动（非链式）走国内节点
+                            // （原有行为）；链式开时分流/自动都只走
+                            // 国内节点一跳（不再直连、不进链）；
+                            // 非链式分流直连（v0.2.25 行为不变）。
+                            // 谷歌规则在上方，排在本规则之前；私有
+                            // 地址直连规则更靠前；其余（国外）落到
+                            // 下方兜底走 proxyTag（链式即整链）。
                             put(JSONObject().apply {
                                 put("inbound", side.inboundTag)
                                 put(
                                     "rule_set",
                                     JSONArray(listOf("geosite-cn", "geoip-cn")),
                                 )
-                                put("outbound", if (side.auto) side.cnTag else "direct")
+                                put(
+                                    "outbound",
+                                    if (side.auto || side.chain) side.cnTag
+                                    else "direct",
+                                )
                             })
                         }
                         // 该入口其余流量走该侧节点（final 只能一个，靠入口规则兜底）

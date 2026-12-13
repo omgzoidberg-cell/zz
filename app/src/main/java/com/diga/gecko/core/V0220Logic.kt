@@ -116,12 +116,23 @@ object V0220Logic {
         return "$subscriptionCount 个订阅 · $nodeCount 个节点 · $auto"
     }
 
-    /** 主页代理入口下方状态字（范围一眼可见，关时不显示）。 */
-    fun homeProxyStatus(scope: ProxyScope): String = when (scope) {
-        ProxyScope.OFF -> "代理"
-        ProxyScope.BROWSER -> "代理 · 浏览器"
-        ProxyScope.SYSTEM -> "代理 · 全局"
-    }
+    /**
+     * 主页代理入口下方文字：只显示「代理」两个字，不再带
+     * 浏览器/全局等范围后缀；开/关状态靠入口图标颜色区分
+     * （见 [homeProxyIconColor]），范围细节进代理页看。
+     */
+    fun homeProxyStatus(scope: ProxyScope): String = "代理"
+
+    /**
+     * 主页代理入口图标色：开（任一范围）用代理开关红，
+     * 关用次级灰，深浅模式都与主页纯色底对比可辨。
+     */
+    fun homeProxyIconColor(scope: ProxyScope, dark: Boolean): Int =
+        if (scope == ProxyScope.OFF) {
+            if (dark) 0xFF8E8E93.toInt() else 0xFF636366.toInt()
+        } else {
+            V0211Logic.proxySwitchOnColor(dark)
+        }
 
     // ------------------------------------------------ 布局常量
 
