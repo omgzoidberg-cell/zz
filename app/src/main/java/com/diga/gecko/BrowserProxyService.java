@@ -57,7 +57,7 @@ public class BrowserProxyService extends Service {
         String text = intent != null
                 ? intent.getStringExtra("text") : null;
         if (text == null || text.isEmpty()) {
-            text = "仅浏览器代理已连接";
+            text = "已连接";
         }
         try {
             NotificationManager nm =

@@ -122,6 +122,7 @@ object CoreController : PlatformInterface, CommandServerHandler {
         browser: ConfigBuilder.SideConfig?,
         system: ConfigBuilder.SideConfig?,
         fixedPort: Int = -1,
+        btPort: Int = -1,
     ): Int {
         appContext = context.applicationContext
         if (browser == null && system == null) {
@@ -160,6 +161,7 @@ object CoreController : PlatformInterface, CommandServerHandler {
             listenPort = if (port > 0) port else 2080,
             clashApiPort = clashPort,
             clashSecret = V0217Logic.LocalProxyAuth.clashSecret,
+            btListenPort = if (btPort > 0) btPort else null,
         )
         // v0.2.18 切换计划：配置未变跳过重启（重复 applyCore/
         // 只测速不重启）；入站结构不变走同 CommandServer 的

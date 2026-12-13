@@ -114,14 +114,14 @@ class V0221LogicTest {
     fun browserProxyNotificationStateMachine() {
         // 仅浏览器 + 开 + 已连接才显示
         assertEquals(
-            "仅浏览器代理已连接 · 节点A",
+            "已连接",
             V0221Logic.browserProxyNotification(
                 ProxyScope.BROWSER, true, true, "节点A", false,
             ),
         )
         // 节点不通文案同步
         assertEquals(
-            "仅浏览器代理 · 节点不通 · 节点A",
+            "节点不通",
             V0221Logic.browserProxyNotification(
                 ProxyScope.BROWSER, true, true, "节点A", true,
             ),
@@ -293,10 +293,10 @@ class V0221LogicTest {
 
     @Test
     fun versionBumped() {
-        assertTrue(main.contains("VERSION = \"0.2.21\""))
+        assertTrue(main.contains("VERSION = \"0.2.22\""))
         assertTrue(
-            src("app/build.gradle.kts").contains("versionName = \"0.2.21\""),
+            src("app/build.gradle.kts").contains("versionName = \"0.2.22\""),
         )
-        assertTrue(src("app/build.gradle.kts").contains("versionCode = 25"))
+        assertTrue(src("app/build.gradle.kts").contains("versionCode = 26"))
     }
 }

@@ -128,12 +128,22 @@ data class DownloadRecord @JvmOverloads constructor(
      *  变化时从头下不拼坏文件。老数据无此字段为 null。 */
     val etag: String? = null,
     val lastModified: String? = null,
+    /** v0.2.22 下载类型：HTTP 普通下载 / BT 磁力种子。老数据为 HTTP。 */
+    val kind: String = "HTTP",
+    /** v0.2.22 BT 线路：NODE 走节点（默认）/ DIRECT 直连。 */
+    val btRoute: String = "NODE",
+    /** v0.2.22 BT infohash（小写 hex），HTTP 为 null。 */
+    val infoHash: String? = null,
+    /** v0.2.22 BT 保存目录绝对路径，HTTP 为 null。 */
+    val saveDir: String? = null,
 ) {
     companion object {
         const val STATUS_RUNNING = "RUNNING"
         const val STATUS_DONE = "DONE"
         const val STATUS_FAILED = "FAILED"
         const val STATUS_PAUSED = "PAUSED"
+        /** v0.2.22 BT 下载完成做种中。 */
+        const val STATUS_SEEDING = "SEEDING"
     }
 }
 

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- v0.2.22 BT 已完成文件打开（FileProvider 授权读） -->
+    <external-files-path name="ext_files" path="." />
+    <files-path name="files" path="." />
+    <cache-path name="cache" path="." />
+</paths>

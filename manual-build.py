@@ -92,6 +92,10 @@ DEPS = [
     ("org.jetbrains.kotlin", "kotlin-stdlib", "2.4.21"),
     ("org.jetbrains.kotlinx", "kotlinx-coroutines-android", "1.11.0"),
     ("org.jetbrains.kotlinx", "kotlinx-coroutines-core-jvm", "1.11.0"),
+    # v0.2.22 BT/磁力 libtorrent4j（MIT）；arm64 jar 只含 .so，
+    # 类在 libtorrent4j 本体 jar，.so 在组装 APK 时单独抽入
+    ("org.libtorrent4j", "libtorrent4j", "2.1.0-39"),
+    ("org.libtorrent4j", "libtorrent4j-android-arm64", "2.1.0-39"),
 ]
 
 def run(cmd, env_extra=None, **kw):
@@ -166,6 +170,17 @@ def main():
                         shutil.copy(p, out)
     class_jars.extend(jars)
 
+    # libtorrent4j arm64 .so 抽入 apk-root/lib/arm64-v8a
+    lt_jar = dep_file(
+        "org.libtorrent4j", "libtorrent4j-android-arm64", "2.1.0-39")
+    with zipfile.ZipFile(lt_jar) as z:
+        for name in z.namelist():
+            if name.endswith(".so") and "arm64-v8a" in name:
+                out = f"{WORK}/apk-root/lib/arm64-v8a/{os.path.basename(name)}"
+                os.makedirs(os.path.dirname(out), exist_ok=True)
+                with open(out, "wb") as f:
+                    f.write(z.read(name))
+
     # app assets
     app_assets = f"{PROJ}/app/src/main/assets"
     for root, _, files in os.walk(app_assets):
@@ -234,8 +249,8 @@ def main():
                 "--java", f"{WORK}/gen",
                 "--min-sdk-version", "26",
                 "--target-sdk-version", "36",
-                "--version-code", "25",
-                "--version-name", "0.2.21",
+                "--version-code", "26",
+                "--version-name", "0.2.22",
                 "--auto-add-overlay"]
     if extra_packages:
         link_cmd += ["--extra-packages", extra_packages]
@@ -251,8 +266,8 @@ public final class BuildConfig {
   public static final boolean DEBUG = false;
   public static final String APPLICATION_ID = "com.diga.gecko";
   public static final String BUILD_TYPE = "release";
-  public static final int VERSION_CODE = 25;
-  public static final String VERSION_NAME = "0.2.21";
+  public static final int VERSION_CODE = 26;
+  public static final String VERSION_NAME = "0.2.22";
 }
 """)
 

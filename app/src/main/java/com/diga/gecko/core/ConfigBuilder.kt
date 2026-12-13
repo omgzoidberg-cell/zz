@@ -15,6 +15,9 @@ import org.json.JSONObject
  */
 object ConfigBuilder {
 
+    /** v0.2.22 BT 走节点专用入站 tag。 */
+    const val BT_INBOUND_TAG = "bt-in"
+
     /** 一侧的连接参数：选中节点 + 路由模式 + 自动模式国内/国外节点。 */
     data class SideConfig(
         val node: NodeProfile? = null,
@@ -105,6 +108,10 @@ object ConfigBuilder {
         listenPort: Int = 2080,
         clashApiPort: Int? = null,
         clashSecret: String? = null,
+        /** v0.2.22 BT 专用入站端口；null 不生成。走节点任务的
+         *  peer/tracker 流量经此入站强制走当前节点出站，
+         *  不受分流模式影响（国内 peer 也不直连防 IP 泄漏）。 */
+        btListenPort: Int? = null,
     ): String {
         require(browser != null || system != null) { "两侧都关闭时不应生成配置" }
         val sides = listOfNotNull(
@@ -112,6 +119,11 @@ object ConfigBuilder {
             system?.let { Side(ProxySide.SYSTEM, it, ruleSetDir) },
         )
         val anySplit = sides.any { it.split }
+        val btSide = if (btListenPort != null) {
+            sides.firstOrNull { !it.direct }
+        } else {
+            null
+        }
 
         val config = JSONObject().apply {
             put("log", JSONObject().apply {
@@ -213,6 +225,14 @@ object ConfigBuilder {
                         evalTag = "eval-remote-${side.side.name.lowercase()}",
                     ) {}
                 }
+                if (btSide != null) {
+                    addDnsFallbackRules(
+                        dnsRules, BT_INBOUND_TAG,
+                        primaryTag = btSide.remoteDnsTag,
+                        backupTag = btSide.remoteBackupDnsTag,
+                        evalTag = "eval-bt",
+                    ) {}
+                }
                 put("rules", dnsRules)
                 put("final", sides.firstOrNull { !it.direct }?.remoteDnsTag ?: "local")
                 put("strategy", "ipv4_only")
@@ -246,6 +266,15 @@ object ConfigBuilder {
                     }
                 }
             })
+
+            if (btSide != null && btListenPort != null) {
+                (getJSONArray("inbounds")).put(JSONObject().apply {
+                    put("type", "mixed")
+                    put("tag", BT_INBOUND_TAG)
+                    put("listen", "127.0.0.1")
+                    put("listen_port", btListenPort)
+                })
+            }
 
             // WireGuard 在 sing-box 1.11+ 是 endpoint 不是 outbound：
             // 节点 JSON 同样存 outboundJson，组装时按协议分开放，
@@ -295,6 +324,15 @@ object ConfigBuilder {
 
             put("route", JSONObject().apply {
                 put("rules", JSONArray().apply {
+                    // v0.2.22 BT 走节点：bt-in 全部流量强制走当前
+                    // 节点出站（自动/链式即国外落地），不查分流、
+                    // 不直连私有地址，peer/tracker 都不暴露真实 IP
+                    if (btSide != null) {
+                        put(JSONObject().apply {
+                            put("inbound", BT_INBOUND_TAG)
+                            put("outbound", btSide.proxyTag)
+                        })
+                    }
                     for (side in sides) {
                         // TUN 的 DNS 查询劫持进内核 DNS（仅系统侧，浏览器侧
                         // SOCKS 域名由内核内部解析，不需要劫持）

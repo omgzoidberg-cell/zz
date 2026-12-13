@@ -108,12 +108,9 @@ object V0221Logic {
         if (!enabledInSettings) return null
         if (scope != ProxyScope.BROWSER) return null
         if (!coreStarted) return null
-        val node = nodeName?.takeIf { it.isNotBlank() } ?: "当前节点"
-        return if (nodeUnhealthy) {
-            "仅浏览器代理 · 节点不通 · $node"
-        } else {
-            "仅浏览器代理已连接 · $node"
-        }
+        // v0.2.22 迪迦要求：通知只显示「已连接」三个字，
+        // 不带节点名/前缀；节点不通显示「节点不通」
+        return if (nodeUnhealthy) "节点不通" else "已连接"
     }
 
     const val BROWSER_PROXY_NOTIF_TITLE = "zz 代理"

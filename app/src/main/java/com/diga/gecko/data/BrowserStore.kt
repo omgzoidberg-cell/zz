@@ -153,6 +153,10 @@ class BrowserStore(private val file: File) {
                                     "lastModified",
                                     d.lastModified ?: JSONObject.NULL,
                                 )
+                                put("kind", d.kind)
+                                put("btRoute", d.btRoute)
+                                put("infoHash", d.infoHash ?: JSONObject.NULL)
+                                put("saveDir", d.saveDir ?: JSONObject.NULL)
                             },
                         )
                     }
@@ -346,6 +350,14 @@ class BrowserStore(private val file: File) {
                         etag = obj.optString("etag").takeIf { it.isNotBlank() },
                         lastModified = obj.optString("lastModified")
                             .takeIf { it.isNotBlank() },
+                        kind = obj.optString("kind")
+                            .takeIf { it == "BT" } ?: "HTTP",
+                        btRoute = obj.optString("btRoute")
+                            .takeIf { it == "DIRECT" } ?: "NODE",
+                        infoHash = obj.optString("infoHash")
+                            .takeIf { it.isNotBlank() },
+                        saveDir = obj.optString("saveDir")
+                            .takeIf { it.isNotBlank() },
                     ),
                 )
                 if (size >= DOWNLOADS_CAP) break
@@ -399,6 +411,7 @@ class BrowserStore(private val file: File) {
             DownloadRecord.STATUS_DONE,
             DownloadRecord.STATUS_FAILED,
             DownloadRecord.STATUS_PAUSED,
+            DownloadRecord.STATUS_SEEDING,
         )
     }
 }
