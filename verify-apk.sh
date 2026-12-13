@@ -18,7 +18,7 @@ with zipfile.ZipFile(apk) as z:
     homes = [n for n in dex if b'Lcom/diga/gecko/MainActivity;' in z.read(n)]
     assert len(homes) == 1, f"应用代码 dex 数 {homes}"
     app = z.read(homes[0])
-    for s in ['network.proxy.socks', 'network.proxy.socks_remote_dns', '仅浏览器', '全局系统', '订阅自动更新', '节点不通', '浏览器代理连接通知', '添加磁力链接', '走节点', '直连', '打开方式', '复制链接', '点按打开 GitHub 下载新版', 'github.com/omgzoidberg-cell/zz/releases', 'syncIncognitoSecure', 'setPermissionDelegate', 'dns.alidns.com', 'doh.pub', 'evaluate', 'sniff', 'network.proxy.failover_direct', '0.2.22', '下载不完整', '自动模式还缺', '源文件已变化', '网页缓存上限 300MB', '[resume]', 'requestNewSurface', 'finishShortcutDrag', '主页壁纸', '关闭标签', '新建标签', '安全连接', '壁纸', '缓存占用', 'browser.cache.disk.capacity', 'wallpaper', '[wallpaper]', '[cache]', 'solidSwitchTrack', 'copyUploadsThenConfirm', 'upload-cache', '上传自测', '[upload]', 'maybeAutoMeasureLatency', '链式代理', '国内节点做前置', 'muse.ai', 'getPullRefreshEnabled', '重连内核', '节点详情', '重连成功', '深色模式', '清除日志', '取消下载', 'vpn', '未连接', '添加到主页', '扫码导入节点', '本地节点', '已在主页', '这不是节点链接', '已连接', '文字大小', '删除', '下拉刷新', '松开刷新', '[media]', '[window]', '本站文字大小', '跟随全局', 'zz',
+    for s in ['network.proxy.socks', 'network.proxy.socks_remote_dns', '仅浏览器', '全局系统', '订阅自动更新', '节点不通', '浏览器代理连接通知', '添加磁力链接', '走节点', '直连', '打开方式', '复制链接', '点按打开 GitHub 下载新版', 'github.com/omgzoidberg-cell/zz/releases', 'syncIncognitoSecure', 'setPermissionDelegate', 'dns.alidns.com', 'doh.pub', 'evaluate', 'sniff', 'network.proxy.failover_direct', '0.2.23', '下载不完整', '自动模式还缺', '源文件已变化', '网页缓存上限 300MB', '[resume]', 'requestNewSurface', 'finishShortcutDrag', '主页壁纸', '关闭标签', '新建标签', '安全连接', '壁纸', '缓存占用', 'browser.cache.disk.capacity', 'wallpaper', '[wallpaper]', '[cache]', 'solidSwitchTrack', 'copyUploadsThenConfirm', 'upload-cache', '上传自测', '[upload]', 'maybeAutoMeasureLatency', '链式代理', '国内节点做前置', 'muse.ai', 'getPullRefreshEnabled', '重连内核', '节点详情', '重连成功', '深色模式', '清除日志', '取消下载', 'vpn', '未连接', '添加到主页', '扫码导入节点', '本地节点', '已在主页', '这不是节点链接', '已连接', '文字大小', '删除', '下拉刷新', '松开刷新', '[media]', '[window]', '本站文字大小', '跟随全局', 'zz',
               '上次崩溃堆栈', '出错了（没有闪退）', '允许翻译的网站',
               '下载列表', '广告/跟踪拦截', '浏览器标识', '添加订阅',
               '无痕标签', 'diga-bridge']:
@@ -45,6 +45,7 @@ PY
 TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD"' EXIT
 (cd "$TMPD" && unzip -o -q "$APK" 'classes*.dex')
+"$BT/aapt2" dump xmltree "$APK" --file AndroidManifest.xml > "$TMPD/manifest.txt"
 for d in "$TMPD"/classes*.dex; do
   "$BT/dexdump" "$d" > "$d.dump" 2>/dev/null
   grep "Class descriptor" "$d.dump" | grep -o "'[^']*'" | tr -d "'" >> "$TMPD/defined.txt"
@@ -80,8 +81,48 @@ for must in ('Landroidx/collection/ArrayMap;',
              'Lcom/diga/gecko/BoxApplication;',
              'Lcom/diga/gecko/MediaPlaybackService;',
              'Lorg/mozilla/geckoview/MediaSession;',
-             'Landroidx/media3/common/util/Util;'):
+             'Landroidx/media3/common/util/Util;',
+             # v0.2.22 闪退根因：R8 摇掉 manifest appComponentFactory，
+             # 系统启动实例化不到类打开即闪退。此后启动路径类逐个断言。
+             'Landroidx/core/app/CoreComponentFactory;',
+             'Landroidx/core/content/FileProvider;',
+             'Landroidx/startup/InitializationProvider;',
+             'Landroidx/profileinstaller/ProfileInstallerInitializer;',
+             'Landroidx/lifecycle/ProcessLifecycleInitializer;',
+             'Lcom/google/mlkit/common/internal/MlKitInitProvider;',
+             'Lcom/google/mlkit/vision/common/internal/VisionCommonRegistrar;',
+             'Lcom/google/mlkit/common/internal/CommonComponentRegistrar;',
+             'Lcom/google/mlkit/vision/barcode/internal/BarcodeRegistrar;',
+             'Landroidx/camera/camera2/Camera2Config$DefaultProvider;',
+             'Lcom/google/android/datatransport/cct/CctBackendFactory;',
+             'Lcom/google/android/datatransport/runtime/backends/TransportBackendDiscovery;'):
     assert must in defined, f"缺启动关键类 {must}"
+# manifest 里声明的组件类（activity/service/receiver/provider/
+# appComponentFactory/meta-data 反射入口）必须全部在 dex 定义里，
+# 这正是 v0.2.22 漏检的闪退类。权限/authority/action 等非类名靠
+# 「在任一历史包定义过或形似组件」过滤：只查以已知组件包开头的类名。
+import os
+man_path = f"{tmpd}/manifest.txt"
+if os.path.exists(man_path):
+    man = open(man_path, errors="ignore").read()
+    names = set(re.findall(r'"([a-z][a-z0-9_]*(?:\.[A-Za-z0-9_$]+){2,})"', man))
+    comp_prefixes = ('com.diga.', 'org.mozilla.', 'androidx.', 'com.google.mlkit.',
+                     'com.google.android.datatransport.', 'com.google.android.gms.',
+                     'com.google.firebase.')
+    missing_comp = []
+    for n in sorted(names):
+        if not n.startswith(comp_prefixes):
+            continue
+        last = n.rsplit('.', 1)[-1].split('$')[0]
+        # 只查类名形态：末段首字母大写且非全大写常量
+        # （authority/权限/meta-data 键末段为小写或全大写，跳过）
+        if not last[:1].isupper() or last.isupper():
+            continue
+        d = 'L' + n.replace('.', '/') + ';'
+        if d not in defined:
+            missing_comp.append(n)
+    assert not missing_comp, f"manifest 组件类缺失（会闪退）: {missing_comp}"
+    print(f"manifest 组件类 ok: {len(names)} 个名字已核")
 print(f"缺类检查 ok: defined={len(defined)} refs={len(refs)}")
 PY
 # manifest 占位符必须已替换

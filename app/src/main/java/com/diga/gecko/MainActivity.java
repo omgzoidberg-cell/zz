@@ -184,7 +184,7 @@ public class MainActivity extends Activity {
     static final String GITHUB_RELEASES_URL =
             "https://github.com/omgzoidberg-cell/zz/releases";
     private static final String HOME = "https://www.google.com/";
-    private static final String VERSION = "0.2.22";
+    private static final String VERSION = "0.2.23";
 
     private ProxyManager proxy;
     private final BtManager btManager = new BtManager();

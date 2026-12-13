@@ -1,4 +1,19 @@
-# zz（火狐版浏览器）v0.2.22
+# zz（火狐版浏览器）v0.2.23
+
+## v0.2.23 紧急修复 v0.2.22 打开闪退
+
+- 根因：v0.2.22 瘦身 R8 只收缩时摇掉了 manifest
+  appComponentFactory `androidx.core.app.CoreComponentFactory`
+  （只被 manifest 引用、代码不可达，keep 名单漏了
+  androidx.core），系统启动最先实例化它，找不到类打开
+  即闪退。dex 类对比证实：v0.2.21 有、v0.2.22 无。
+- 修复：proguard-rules 整包保留 androidx.core、firebase、
+  datatransport、odml、dagger、inject 等反射入口包；
+  verify-apk 新增启动路径类逐个断言 + manifest 组件类
+  全量核对（160 个名字），同类问题打包前拦截。
+- 185 单元测试全过（新增 V0223LogicTest 3 个），包
+  131,256,056 字节（125.2MiB），正式签名覆盖安装
+  （versionCode 27）。omni.ja locale 裁剪保留。
 
 ## v0.2.22 BT/磁力下载（走节点/直连可选）+ 通知改字
 

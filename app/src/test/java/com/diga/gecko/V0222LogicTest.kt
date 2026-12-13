@@ -210,7 +210,7 @@ class V0222LogicTest {
 
     @Test
     fun wiringAndVersion() {
-        assertTrue(main.contains("VERSION = \"0.2.22\""))
+        assertTrue(main.contains("VERSION = \"0.2.23\""))
         assertTrue(main.contains("添加磁力链接"))
         assertTrue(main.contains("添加种子文件"))
         assertTrue(main.contains("chooseBtRoute"))
@@ -233,9 +233,9 @@ class V0222LogicTest {
         assertTrue(manifest.contains("fileprovider"))
         val gradle = src("app/build.gradle.kts")
         assertTrue(gradle.contains("libtorrent4j:2.1.0-39"))
-        assertTrue(gradle.contains("versionName = \"0.2.22\""))
+        assertTrue(gradle.contains("versionName = \"0.2.23\""))
         val manual = src("manual-build.py")
         assertTrue(manual.contains("libtorrent4j-android-arm64"))
-        assertTrue(manual.contains("\"--version-name\", \"0.2.22\""))
+        assertTrue(manual.contains("\"--version-name\", \"0.2.23\""))
     }
 }
