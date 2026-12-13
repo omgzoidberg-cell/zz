@@ -6,6 +6,8 @@ import com.diga.gecko.data.NodeStore
 import com.diga.gecko.data.RouteMode
 import com.diga.gecko.data.SubscriptionLogic
 import com.diga.gecko.parser.LinkParser
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.concurrent.thread
 
 /**
@@ -21,17 +23,97 @@ class ProxyManager(private val context: Context) {
     private val store = NodeStore(context)
     var state: NodeStore.State = store.load()
         private set
+
+    private val prefs =
+        context.getSharedPreferences("gecko", Context.MODE_PRIVATE)
+
+    /**
+     * 浏览器开关（v0.2.18 持久化）：每次变化落盘，进程重开
+     * 按 V0218Logic.restoreDecision 恢复（无节点/自动模式
+     * 选不齐恢复为关并记 [browserRestoreNote] 供 UI 提示）。
+     * 节点选择/模式/链式/系统开关本就持久化在 NodeStore。
+     */
     var browserEnabled: Boolean = false
         set(value) {
             field = value
+            prefs.edit()
+                .putBoolean(V0218Logic.PREF_BROWSER_ENABLED, value)
+                .apply()
             // 镜像到 ServiceState：VPN 被顶掉时服务内据此重建浏览器侧
             ServiceState.setBrowserEnabled(value)
         }
+
+    /** 恢复被阻止时的提示文案（UI 启动时读一次 toast），null 无。 */
+    var browserRestoreNote: String? = null
+        private set
+
+    init {
+        val decision = V0218Logic.restoreDecision(
+            persistedBrowserEnabled = prefs.getBoolean(
+                V0218Logic.PREF_BROWSER_ENABLED, false,
+            ),
+            hasNode = state.nodes.isNotEmpty(),
+            autoModeError = autoModeError(ProxySide.BROWSER),
+        )
+        browserRestoreNote = decision.note
+        // 走 setter：落盘纠正后的值 + 镜像 ServiceState。
+        // MainActivity onCreate 随后 applyCoreThen 即按恢复值起内核，
+        // 代理页开关 setChecked 读的也是这个值，无需 UI 改触发点。
+        browserEnabled = decision.browserEnabled
+    }
+
     val systemEnabled: Boolean get() = state.systemEnabled
+
+    // ------------------------------------------------ v0.2.18 节点健康
+
+    private val _health = MutableStateFlow(
+        mapOf(
+            ProxySide.BROWSER to V0218Logic.HealthSnapshot(),
+            ProxySide.SYSTEM to V0218Logic.HealthSnapshot(),
+        ),
+    )
+
+    /** 每侧健康快照流（测速结果推进，UI 读 hintText 显示「节点不通」）。 */
+    val health: StateFlow<Map<ProxySide, V0218Logic.HealthSnapshot>> = _health
+
+    /** 某侧当前健康快照。 */
+    fun healthOf(side: ProxySide): V0218Logic.HealthSnapshot =
+        _health.value[side] ?: V0218Logic.HealthSnapshot()
+
+    /** 某侧「节点不通」提示文案，null 不提示。 */
+    fun healthHint(side: ProxySide): String? = healthOf(side).hintText
+
+    /** 自动重测是否被节流拦下（DOWN 后 30 秒内不自动重测）。 */
+    fun shouldAutoRetestHealth(side: ProxySide): Boolean =
+        V0218Logic.shouldRetestHealth(
+            healthOf(side), System.currentTimeMillis(),
+        )
+
+    private fun recordHealth(side: ProxySide, latencyMs: Long?) {
+        synchronized(_health) {
+            _health.value = _health.value + (side to
+                V0218Logic.healthAfterResult(
+                    healthOf(side), latencyMs, System.currentTimeMillis(),
+                ))
+        }
+    }
+
+    /** 切换节点/模式/配置后旧健康结论作废，回到未知重新测。 */
+    fun resetHealth(side: ProxySide? = null) {
+        synchronized(_health) {
+            _health.value = if (side == null) {
+                mapOf(
+                    ProxySide.BROWSER to V0218Logic.HealthSnapshot(),
+                    ProxySide.SYSTEM to V0218Logic.HealthSnapshot(),
+                )
+            } else {
+                _health.value + (side to V0218Logic.HealthSnapshot())
+            }
+        }
+    }
 
     /** 固定 mixed 端口：首次随机生成后持久化，Gecko 配置文件引用它。 */
     val mixedPort: Int = run {
-        val prefs = context.getSharedPreferences("gecko", Context.MODE_PRIVATE)
         var port = prefs.getInt("mixedPort", -1)
         if (port <= 0) {
             port = (20000..45000).random()
@@ -51,6 +133,16 @@ class ProxyManager(private val context: Context) {
 
     fun save() {
         store.save(state)
+    }
+
+    /**
+     * 整体替换状态并落盘（导入数据用）：只换 state + save，
+     * 不自动重启内核，UI 随后自行 applyCoreThen 生效。
+     * systemEnabled 等语义由导入逻辑保证，这里不做修正。
+     */
+    fun replaceState(newState: NodeStore.State) {
+        state = newState
+        save()
     }
 
     fun importText(text: String): String {
@@ -99,6 +191,7 @@ class ProxyManager(private val context: Context) {
     }
 
     fun select(side: ProxySide, id: String) {
+        resetHealth(side)
         state = if (side == ProxySide.BROWSER) {
             state.copy(selectedId = id)
         } else {
@@ -108,6 +201,7 @@ class ProxyManager(private val context: Context) {
     }
 
     fun setMode(side: ProxySide, mode: RouteMode) {
+        resetHealth(side)
         state = if (side == ProxySide.BROWSER) {
             state.copy(routeMode = mode)
         } else {
@@ -117,6 +211,7 @@ class ProxyManager(private val context: Context) {
     }
 
     fun setAutoNode(side: ProxySide, domestic: Boolean, id: String) {
+        resetHealth(side)
         state = when {
             side == ProxySide.BROWSER && domestic -> state.copy(domesticId = id)
             side == ProxySide.BROWSER -> state.copy(foreignId = id)
@@ -411,7 +506,9 @@ class ProxyManager(private val context: Context) {
             } else {
                 nodeById(sel.selectedId) ?: state.nodes.firstOrNull()
             }
-            val result = if (
+            // attempted=false 表示根本没测成（WG 双开无法分离/
+            // Clash 端口未就绪），不记健康失败，避免误报不通
+            val (result, attempted) = if (
                 exitNode?.protocol ==
                 com.diga.gecko.data.Protocol.WIREGUARD
             ) {
@@ -419,15 +516,20 @@ class ProxyManager(private val context: Context) {
             } else {
                 measureClashDelay(side)
             }
+            if (attempted) recordHealth(side, result)
             onDone(result)
         }
     }
 
-    /** Clash API 按出站测延迟；失败/超时返回 null。 */
-    private fun measureClashDelay(side: ProxySide): Long? {
+    /**
+     * Clash API 按出站测延迟；返回 (延迟, 是否真测了)。
+     * 端口未就绪 = 没测（内核没起来，不是节点不通）；
+     * 请求发出后失败/超时 = 真测不通，记健康失败。
+     */
+    private fun measureClashDelay(side: ProxySide): Pair<Long?, Boolean> {
         val port = CoreController.clashApiPort
-        if (port <= 0) return null
-        return runCatching {
+        if (port <= 0) return null to false
+        val delay = runCatching {
             val url = java.net.URL(
                 "http://127.0.0.1:$port" + V0211Logic.clashDelayPath(side),
             )
@@ -452,15 +554,18 @@ class ProxyManager(private val context: Context) {
                 conn.disconnect()
             }
         }.getOrNull()
+        return delay to true
     }
 
     /** WireGuard 出口的延迟回退路径（见 measureLatency(side) 说明）。 */
-    private fun measureWireGuardLatency(side: ProxySide): Long? {
+    private fun measureWireGuardLatency(
+        side: ProxySide,
+    ): Pair<Long?, Boolean> {
         val effective = DualProxyLogic.effectiveBrowserSide(
             browserEnabled, systemEnabled,
         )
-        if (effective != side) return null
-        return runCatching {
+        if (effective != side) return null to false
+        val delay = runCatching {
             val start = System.nanoTime()
             val response = ProxyHttp.openGet(
                 url = V0211Logic.LATENCY_URL,
@@ -476,6 +581,7 @@ class ProxyManager(private val context: Context) {
                 response.close()
             }
         }.getOrNull()
+        return delay to true
     }
 
     private fun sideConfig(side: ProxySide): ConfigBuilder.SideConfig? {
@@ -603,6 +709,9 @@ class ProxyManager(private val context: Context) {
         CoreController.start(
             context, browserConfig, systemConfig, fixedPort = mixedPort,
         )
+        // 新配置生效：旧健康结论（可能属于旧节点）作废，
+        // UI 随后自动测速会重新判定
+        resetHealth()
         ServiceState.setStatus(
             if (browserOn) {
                 ConnectionStatus.STARTED

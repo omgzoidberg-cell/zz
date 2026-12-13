@@ -21,6 +21,23 @@ object NodeHealth {
             ?.key
     }
 
+    // ------------------------------------------------ v0.2.18 健康状态机
+    // 状态机本体在 V0218Logic（未知/通/不通、连续失败阈值、
+    // 「节点不通」文案、重测节流），这里转发方便按健康语义找。
+    // ProxyManager 测速结果接通记录每侧快照，UI 读快照提示。
+
+    fun healthAfterResult(
+        previous: V0218Logic.HealthSnapshot,
+        latencyMs: Long?,
+        nowMs: Long,
+    ): V0218Logic.HealthSnapshot =
+        V0218Logic.healthAfterResult(previous, latencyMs, nowMs)
+
+    fun shouldRetestHealth(
+        snapshot: V0218Logic.HealthSnapshot,
+        nowMs: Long,
+    ): Boolean = V0218Logic.shouldRetestHealth(snapshot, nowMs)
+
     /** 连续失败次数达到阈值（默认 3 次）就该故障切换。 */
     fun shouldFailover(consecutiveFailures: Int, threshold: Int = 3): Boolean =
         consecutiveFailures >= threshold

@@ -43,7 +43,9 @@ class BoxVpnService : VpnService() {
                 }
                 else -> {
                     // 进程被杀后系统重启服务（START_STICKY，intent 为 null）：
-                    // 按持久化的系统开关与选择恢复；没开过就自停不假装开启
+                    // 按持久化的系统开关与选择恢复（v0.2.18 浏览器
+                    // 开关也已持久化，restoreSystemOnly 内一并恢复
+                    // 浏览器侧选择）；没开过就自停不假装开启
                     startForegroundWithNotification("系统代理连接中…")
                     CoreController.registerVpnService(this)
                     thread(name = "vpn-restore") {
@@ -239,7 +241,13 @@ class BoxVpnService : VpnService() {
         // 自身应用排除出 TUN：浏览器流量走 browser-in、内核出站不回环
         runCatching { builder.addDisallowedApplication(packageName) }
         val pfd = builder.establish() ?: error("VPN 网卡创建失败（权限被撤销？）")
+        // v0.2.18 reload 路径旧实例关闭后新实例直接再建 TUN，
+        // 中间没人 closeTun：新网卡建立后再关旧 pfd（内核对
+        // fd 做了 dup，关 Java 侧原件不影响内核副本；先建后关
+        // 避免 VPN 短暂消失被其他 App 钻空子直连）
+        val old = tunFd
         tunFd = pfd
+        if (old != null && old !== pfd) runCatching { old.close() }
         return pfd.fd
     }
 

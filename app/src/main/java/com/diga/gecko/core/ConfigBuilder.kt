@@ -39,7 +39,8 @@ object ConfigBuilder {
         val inboundTag: String = side.inboundTag
         val proxyTag: String = "${side.name.lowercase()}-proxy"
         val cnTag: String = "${side.name.lowercase()}-proxy-cn"
-        val remoteDnsTag: String = "remote-${side.name.lowercase()}"
+        val remoteDnsTag: String = V0218Logic.remoteDnsTag(side)
+        val remoteBackupDnsTag: String = V0218Logic.remoteBackupDnsTag(side)
         // 自动模式：国内流量走国内节点，国外流量走国外节点；
         // 没指定两个节点时退回分流（同旧版）
         val direct: Boolean = config.direct
@@ -127,62 +128,95 @@ object ConfigBuilder {
 
             put("dns", JSONObject().apply {
                 put("servers", JSONArray().apply {
-                    // 远程 DNS 每侧一个，走该侧节点：阿里 DoH（v0.4.7 改回，
-                    // v0.4.5 的 Google DoH 是为 muse.ai 黑屏试的，后确认是
-                    // 节点出口被 Meta 拒绝、与 DNS 无关，改回原来的阿里）。
+                    // 远程 DNS 每侧主+备，都走该侧节点 detour（链式时
+                    // detour 指向带 detour 的落地出站，整链解析不泄漏）：
+                    // 主阿里 DoH（v0.4.7 选择），备腾讯 DoH（与阿里不同
+                    // 服务商；不用 Cloudflare/Google 是因国内节点出口
+                    // 经国内连不上，见 V0218Logic 注释）。
                     for (side in sides) {
                         if (side.direct) continue
-                        put(JSONObject().apply {
-                            put("type", "https")
-                            put("tag", side.remoteDnsTag)
-                            put("server", "223.5.5.5")
-                            put("tls", JSONObject().apply {
-                                put("enabled", true)
-                                put("server_name", "dns.alidns.com")
-                            })
-                            put("detour", side.proxyTag)
-                        })
+                        put(dohServer(
+                            side.remoteDnsTag,
+                            V0218Logic.REMOTE_DOH_SERVER,
+                            V0218Logic.REMOTE_DOH_NAME,
+                            side.proxyTag,
+                        ))
+                        put(dohServer(
+                            side.remoteBackupDnsTag,
+                            V0218Logic.REMOTE_BACKUP_DOH_SERVER,
+                            V0218Logic.REMOTE_BACKUP_DOH_NAME,
+                            side.proxyTag,
+                        ))
                     }
-                    // 本地 DNS 直连阿里 DNS，解析节点域名和分流的国内域名。
-                    // 不用 type=local：系统解析通道在部分机型上无回音
-                    put(JSONObject().apply {
-                        put("type", "udp")
-                        put("tag", "local")
-                        put("server", "223.5.5.5")
-                        // 不写 detour：默认直连，写 detour=direct 内核会报
-                        // "detour to an empty direct outbound makes no sense"
-                    })
+                    // 本地 DNS 主+备直连加密 DoH（v0.2.18 从明文 UDP
+                    // 改加密）：解析节点域名（default_domain_resolver）
+                    // 与分流的国内域名，不明文泄漏。不用 type=local：
+                    // 系统解析通道在部分机型上无回音。不写 detour：
+                    // 默认直连，写 detour=direct 内核会报
+                    // "detour to an empty direct outbound makes no sense"
+                    put(dohServer(
+                        V0218Logic.LOCAL_DNS_TAG,
+                        V0218Logic.LOCAL_DOH_SERVER,
+                        V0218Logic.LOCAL_DOH_NAME,
+                        null,
+                    ))
+                    put(dohServer(
+                        V0218Logic.LOCAL_BACKUP_DNS_TAG,
+                        V0218Logic.LOCAL_BACKUP_DOH_SERVER,
+                        V0218Logic.LOCAL_BACKUP_DOH_NAME,
+                        null,
+                    ))
                 })
-                // DNS 规则按入口区分
+                // DNS 规则按入口区分。主备切换用 sing-box 1.14 的
+                // evaluate/respond 真机制（无原生 server failover，
+                // 见 V0218Logic.dnsUseBackup）：先 evaluate 主，
+                // NOERROR/NXDOMAIN 直接 respond，其余（传输错误/
+                // SERVFAIL 等）落到 route 备用；主备都失败查询
+                // 失败，绝不回落明文或直连解析（fail closed）。
                 val dnsRules = JSONArray()
                 for (side in sides) {
+                    if (side.direct) {
+                        // 直连侧：本地主备（加密），不走任何节点
+                        addDnsFallbackRules(
+                            dnsRules, side.inboundTag,
+                            primaryTag = V0218Logic.LOCAL_DNS_TAG,
+                            backupTag = V0218Logic.LOCAL_BACKUP_DNS_TAG,
+                            evalTag = "eval-local-direct",
+                        ) {}
+                        continue
+                    }
                     if (side.split) {
-                        // 谷歌服务域名强制远程解析，不被国内规则截走（同旧版）
-                        dnsRules.put(JSONObject().apply {
-                            put("inbound", side.inboundTag)
+                        // 谷歌系域名强制远程解析，不被国内规则截走
+                        // （v0.2.18 补全子集，取舍见 V0218Logic）
+                        addDnsFallbackRules(
+                            dnsRules, side.inboundTag,
+                            primaryTag = side.remoteDnsTag,
+                            backupTag = side.remoteBackupDnsTag,
+                            evalTag = "eval-google-${side.side.name.lowercase()}",
+                        ) {
                             put(
                                 "domain_suffix",
-                                JSONArray(
-                                    listOf(
-                                        "googleapis.com", "gvt1.com", "gvt2.com",
-                                        "dl.google.com", "play.google.com",
-                                        "android.clients.google.com",
-                                    ),
-                                ),
+                                JSONArray(V0218Logic.GOOGLE_FORCE_SUFFIXES),
                             )
-                            put("server", side.remoteDnsTag)
-                        })
-                        dnsRules.put(JSONObject().apply {
-                            put("inbound", side.inboundTag)
+                        }
+                        // 国内域名本地加密解析（主备），不进节点
+                        addDnsFallbackRules(
+                            dnsRules, side.inboundTag,
+                            primaryTag = V0218Logic.LOCAL_DNS_TAG,
+                            backupTag = V0218Logic.LOCAL_BACKUP_DNS_TAG,
+                            evalTag = "eval-cn-${side.side.name.lowercase()}",
+                        ) {
                             put("rule_set", "geosite-cn")
-                            put("server", "local")
-                        })
+                        }
                     }
-                    // 该入口其余 DNS 走该侧远程（final 只能一个，靠入口规则兜底）
-                    dnsRules.put(JSONObject().apply {
-                        put("inbound", side.inboundTag)
-                        put("server", if (side.direct) "local" else side.remoteDnsTag)
-                    })
+                    // 该入口其余 DNS 走该侧远程主备（final 只能一个，
+                    // 靠入口规则兜底）
+                    addDnsFallbackRules(
+                        dnsRules, side.inboundTag,
+                        primaryTag = side.remoteDnsTag,
+                        backupTag = side.remoteBackupDnsTag,
+                        evalTag = "eval-remote-${side.side.name.lowercase()}",
+                    ) {}
                 }
                 put("rules", dnsRules)
                 put("final", sides.firstOrNull { !it.direct }?.remoteDnsTag ?: "local")
@@ -288,11 +322,9 @@ object ConfigBuilder {
                                 put("action", "hijack-dns")
                             })
                         }
-                        // v0.4.8：去掉 v0.4.5 的 sniff 规则。深查确认域名
-                        // 本就原样进 outbound（无 resolve 动作、geoip 规则
-                        // 对域名不触发解析、全局模式无 geoip 仍黑屏），
-                        // sniff 需在 SOCKS 应答前窥探 ClientHello，只会
-                        // 增加握手延迟/取消风险，对黑屏无帮助。
+                        // 浏览器侧不加 sniff（v0.4.8 已证明有害）：SOCKS
+                        // 域名本就原样进 outbound，嗅探只增握手延迟/
+                        // 取消风险。系统侧 sniff 在下方私有直连之后。
                         // v0.4.4：拦截入站 UDP 443（HTTP/3/QUIC），逼网页回退
                         // TCP。内部 SOCKS 路径 UDP 不通时 Meta 系站点脚本卡死
                         // 黑屏（muse.ai 实测），TUN 侧同样拦截保持一致。
@@ -304,12 +336,36 @@ object ConfigBuilder {
                             put("port", 443)
                             put("action", "reject")
                         })
-                        // 局域网 / 私有地址直连
+                        // 局域网 / 私有地址直连（在 sniff 之前：私有
+                        // 判定只看 IP 不需要域名，先直连免嗅探延迟，
+                        // 且局域网不被后面的域名规则截走）
                         put(JSONObject().apply {
                             put("inbound", side.inboundTag)
                             put("ip_is_private", true)
                             put("outbound", "direct")
                         })
+                        // v0.2.18 系统侧分流嗅探：TUN 流量只有 IP，
+                        // 不嗅域名 geosite-cn 永远匹配不上、分流只靠
+                        // geoip。位置在 hijack-dns/UDP443 拦截/私有
+                        // 直连之后、分流规则之前。1.14 的 sniff 动作
+                        // 无 override_destination 字段（那是旧入站
+                        // sniff_override_destination）：嗅探只把域名
+                        // 记进 metadata 供域名规则匹配，destination
+                        // 保留原 IP——geoip/ip_is_private 仍按 IP 判，
+                        // 直连/节点拨号仍连原 IP 不重新解析，不改变
+                        // 目标地址、不引入解析泄漏。只嗅 tls/http
+                        // （见 V0218Logic.SYSTEM_SNIFFERS）。
+                        if (side.side == ProxySide.SYSTEM && !side.direct) {
+                            put(JSONObject().apply {
+                                put("inbound", side.inboundTag)
+                                put("action", "sniff")
+                                put(
+                                    "sniffer",
+                                    JSONArray(V0218Logic.SYSTEM_SNIFFERS),
+                                )
+                                put("timeout", V0218Logic.SYSTEM_SNIFF_TIMEOUT)
+                            })
+                        }
                         if (side.split) {
                             // 系统侧：谷歌商店/服务强制走系统侧节点，避免下载服务器
                             // 国内缓存 IP 被分流误判直连（同 DigaBox v0.1.18 修复）。
@@ -329,6 +385,19 @@ object ConfigBuilder {
                                     put("outbound", side.proxyTag)
                                 })
                             }
+                            // 谷歌系域名强制走本侧节点（自动模式即国外
+                            // 节点）：商店下载/视频域名不被 geosite-cn/
+                            // geoip-cn 误判国内截走（同 DigaBox v0.1.18
+                            // 修复，v0.2.18 补全域名子集，系统侧另有
+                            // 上面的包名规则双保险）
+                            put(JSONObject().apply {
+                                put("inbound", side.inboundTag)
+                                put(
+                                    "domain_suffix",
+                                    JSONArray(V0218Logic.GOOGLE_FORCE_SUFFIXES),
+                                )
+                                put("outbound", side.proxyTag)
+                            })
                             put(JSONObject().apply {
                                 put("inbound", side.inboundTag)
                                 put(
@@ -383,5 +452,58 @@ object ConfigBuilder {
             })
         }
         return config.toString()
+    }
+
+    /** DoH DNS server 定义；detour 为 null 表示直连（不写字段）。 */
+    private fun dohServer(
+        tag: String,
+        server: String,
+        serverName: String,
+        detour: String?,
+    ): JSONObject = JSONObject().apply {
+        put("type", "https")
+        put("tag", tag)
+        put("server", server)
+        put("tls", JSONObject().apply {
+            put("enabled", true)
+            put("server_name", serverName)
+        })
+        if (detour != null) put("detour", detour)
+    }
+
+    /**
+     * 一组 DNS 主备规则（evaluate 主 -> respond 权威应答 ->
+     * route 备用），判定语义见 V0218Logic.dnsUseBackup。
+     * [match] 填充除 inbound 外的匹配字段（域名/规则集等）。
+     */
+    private fun addDnsFallbackRules(
+        rules: JSONArray,
+        inboundTag: String,
+        primaryTag: String,
+        backupTag: String,
+        evalTag: String,
+        match: JSONObject.() -> Unit,
+    ) {
+        rules.put(JSONObject().apply {
+            put("inbound", inboundTag)
+            match()
+            put("action", "evaluate")
+            put("server", primaryTag)
+            put("tag", evalTag)
+            put("timeout", V0218Logic.DNS_PRIMARY_TIMEOUT)
+        })
+        for (rcode in listOf("NOERROR", "NXDOMAIN")) {
+            rules.put(JSONObject().apply {
+                put("inbound", inboundTag)
+                put("match_response", evalTag)
+                put("response_rcode", rcode)
+                put("action", "respond")
+            })
+        }
+        rules.put(JSONObject().apply {
+            put("inbound", inboundTag)
+            match()
+            put("server", backupTag)
+        })
     }
 }

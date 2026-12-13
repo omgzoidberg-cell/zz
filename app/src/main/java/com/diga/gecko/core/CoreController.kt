@@ -75,6 +75,17 @@ object CoreController : PlatformInterface, CommandServerHandler {
     @Volatile
     private var vpnService: BoxVpnService? = null
 
+    // v0.2.18 切换优化：上次成功配置与入站结构，判定跳过/reload/
+    // 全量（V0218Logic.switchPlan）。内核停/失败时清空。
+    @Volatile
+    private var lastConfig: String? = null
+
+    @Volatile
+    private var lastBrowserInbound: Boolean = false
+
+    @Volatile
+    private var lastSystemInbound: Boolean = false
+
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private fun context(): Context =
@@ -122,19 +133,22 @@ object CoreController : PlatformInterface, CommandServerHandler {
         }
 
         val logFile = File(context.getExternalFilesDir(null) ?: context.filesDir, "box.log")
-        val ruleSetDir = File(context.filesDir, "ruleset").apply { mkdirs() }
-        for (name in listOf("geosite-cn.srs", "geoip-cn.srs")) {
-            runCatching {
-                context.assets.open("ruleset/$name").use { input ->
-                    File(ruleSetDir, name).outputStream().use { input.copyTo(it) }
-                }
-            }
-        }
+        // v0.2.18 规则集：filesDir/ruleset 里应用内更新的有效
+        // 文件保留，只在缺失/校验不过时才从 assets 回填内置；
+        // 两边都不可用返回 null，ConfigBuilder 降级为不分流
+        // 全走节点（fail closed，不直连泄漏）。
+        val ruleSetDir = ensureRuleSetDir(context)
 
         val port = if (browser != null) {
             if (fixedPort > 0) fixedPort else pickFreePort()
         } else -1
-        val clashPort = pickFreePort()
+        // 内核在跑时复用 Clash 端口：配置可逐字比对判未变，
+        // 测速端口也稳定；没在跑才新挑随机端口。
+        val clashPort = if (commandServer != null && clashApiPort > 0) {
+            clashApiPort
+        } else {
+            pickFreePort()
+        }
         // v0.2.17：先组装并校验新配置（自动模式/链式校验在此抛错），
         // 校验不过旧内核原样继续跑，不出现开关开着实际直连；
         // 本机 mixed 入站带随机账密、Clash API 带 secret。
@@ -142,13 +156,73 @@ object CoreController : PlatformInterface, CommandServerHandler {
             browser = browser,
             system = system,
             logPath = logFile.absolutePath,
-            ruleSetDir = ruleSetDir.absolutePath,
+            ruleSetDir = ruleSetDir?.absolutePath,
             listenPort = if (port > 0) port else 2080,
             clashApiPort = clashPort,
             proxyUsername = V0217Logic.LocalProxyAuth.username,
             proxyPassword = V0217Logic.LocalProxyAuth.password,
             clashSecret = V0217Logic.LocalProxyAuth.clashSecret,
         )
+        // v0.2.18 切换计划：配置未变跳过重启（重复 applyCore/
+        // 只测速不重启）；入站结构不变走同 CommandServer 的
+        // startOrReloadService（旧实例仍会被内核关闭重建，
+        // 不是不断连热切，证据见 V0218Logic.SwitchPlan），
+        // reload 失败回退下面全量重启；入站增减全量重启。
+        // 排队语义不变：本函数仍在 applyCore 队列线程内串行。
+        val plan = V0218Logic.switchPlan(
+            coreRunning = commandServer != null,
+            oldConfig = lastConfig,
+            newConfig = config,
+            oldBrowserInbound = lastBrowserInbound,
+            oldSystemInbound = lastSystemInbound,
+            newBrowserInbound = browser != null,
+            newSystemInbound = system != null,
+        )
+        if (plan == V0218Logic.SwitchPlan.SKIP_UNCHANGED) {
+            val socksOk = browser == null ||
+                runCatching { verifySocksPort(port) }.isSuccess
+            if (socksOk) {
+                Log.i(TAG, "core config unchanged, skip restart")
+                return port
+            }
+            Log.w(TAG, "core config unchanged but socks dead, restart")
+        } else if (plan == V0218Logic.SwitchPlan.RELOAD_SAME_INBOUNDS) {
+            val server = commandServer
+            if (server != null) {
+                val reloaded = runCatching {
+                    server.startOrReloadService(config, OverrideOptions())
+                    if (browser != null) verifySocksPort(port)
+                }
+                if (reloaded.isSuccess) {
+                    listenPort = port
+                    clashApiPort = clashPort
+                    tunActive = system != null
+                    lastConfig = config
+                    lastBrowserInbound = browser != null
+                    lastSystemInbound = system != null
+                    Log.i(
+                        TAG,
+                        "core reloaded browser=${browser != null} " +
+                            "system=${system != null} mixedPort=$port",
+                    )
+                    return port
+                }
+                Log.w(
+                    TAG,
+                    "core reload failed, fallback full restart: " +
+                        reloaded.exceptionOrNull()?.message,
+                )
+                // reload 已关旧实例且新实例没起来：清状态走全量
+                runCatching { server.closeService() }
+                runCatching { server.close() }
+                commandServer = null
+                listenPort = -1
+                clashApiPort = -1
+                tunActive = false
+                lastConfig = null
+                vpnService?.closeTun()
+            }
+        }
         runCatching { logFile.delete() }
 
         // 配置合法才停旧内核；启动失败有限重试（TUN/端口瞬时冲突），
@@ -171,6 +245,9 @@ object CoreController : PlatformInterface, CommandServerHandler {
                 if (browser != null) verifySocksPort(port)
                 listenPort = port
                 clashApiPort = clashPort
+                lastConfig = config
+                lastBrowserInbound = browser != null
+                lastSystemInbound = system != null
                 Log.i(
                     TAG,
                     "core started browser=${browser != null} " +
@@ -185,11 +262,61 @@ object CoreController : PlatformInterface, CommandServerHandler {
                 listenPort = -1
                 clashApiPort = -1
                 tunActive = false
+                lastConfig = null
                 vpnService?.closeTun()
                 Log.w(TAG, "core start attempt $attempt failed: ${e.message}")
             }
         }
         throw lastError ?: IllegalStateException("内核启动失败")
+    }
+
+    /** 规则集目录（应用内更新原子替换到这里，见 V0218Logic）。 */
+    fun ruleSetDirFile(context: Context): File =
+        File(context.filesDir, "ruleset")
+
+    /**
+     * 校验一个规则集文件（存在、大小、魔数/版本、zlib 完整），
+     * 返回 null 可用，否则中文原因。UI 下载后替换前也可调
+     * V0218Logic.validateRuleSetBytes 校验内存字节。
+     */
+    fun validateRuleSetFile(file: File): String? {
+        if (!file.isFile) return "规则集文件不存在"
+        val bytes = runCatching { file.readBytes() }.getOrNull()
+            ?: return "规则集文件读不了"
+        return V0218Logic.validateRuleSetBytes(bytes)
+    }
+
+    /**
+     * 保证规则集目录可用：已有有效文件（应用内更新的）保留
+     * 不冲掉；缺失/校验不过才从 assets 回填内置（先写临时
+     * 文件校验再改名，不留半成品）；任一文件最终不可用
+     * 返回 null，调用方降级不分流（全走节点，不泄漏）。
+     */
+    private fun ensureRuleSetDir(context: Context): File? {
+        val dir = ruleSetDirFile(context).apply { mkdirs() }
+        for (name in V0218Logic.RULESET_FILES) {
+            val target = File(dir, name)
+            if (validateRuleSetFile(target) == null) continue
+            val restored = runCatching {
+                val tmp = File(dir, "$name.tmp")
+                context.assets.open("ruleset/$name").use { input ->
+                    tmp.outputStream().use { input.copyTo(it) }
+                }
+                check(validateRuleSetFile(tmp) == null) { "内置规则集损坏" }
+                check(tmp.renameTo(target)) { "规则集回填失败" }
+            }
+            if (restored.isFailure) {
+                Log.w(
+                    TAG,
+                    "ruleset $name unavailable: " +
+                        restored.exceptionOrNull()?.message,
+                )
+                runCatching { File(dir, "$name.tmp").delete() }
+                return null
+            }
+            Log.i(TAG, "ruleset $name restored from assets")
+        }
+        return dir
     }
 
     /**
@@ -203,17 +330,55 @@ object CoreController : PlatformInterface, CommandServerHandler {
         val nodes = state.nodes
         val node = nodes.firstOrNull { it.id == state.systemSelectedId }
             ?: nodes.firstOrNull() ?: return false
+        // v0.2.18 浏览器开关已持久化：上次开着就按浏览器侧
+        // 选择恢复（双开语义），关着才按接管逻辑走系统选择。
+        // 无 UI 进程恢复时自动模式选不齐则按接管走，不报错卡死。
+        val prefs = context.getSharedPreferences("gecko", Context.MODE_PRIVATE)
+        val browserNode = nodes.firstOrNull { it.id == state.selectedId }
+            ?: nodes.firstOrNull()
+        val browserAutoError = if (
+            state.routeMode == com.diga.gecko.data.RouteMode.AUTO
+        ) {
+            V0217Logic.autoModeError(
+                nodes.firstOrNull { it.id == state.domesticId },
+                nodes.firstOrNull { it.id == state.foreignId },
+            )
+        } else {
+            null
+        }
+        val restoreBrowser = V0218Logic.restoreDecision(
+            persistedBrowserEnabled = prefs.getBoolean(
+                V0218Logic.PREF_BROWSER_ENABLED, false,
+            ),
+            hasNode = browserNode != null,
+            autoModeError = browserAutoError,
+        ).browserEnabled && browserNode != null
+        ServiceState.setBrowserEnabled(restoreBrowser)
         start(
             context,
-            // 火狐版浏览器入口常驻：只开系统时浏览器侧按接管走系统选择，
-            // 这里进程恢复无 UI，按系统选择组浏览器侧（同接管逻辑）
-            browser = ConfigBuilder.SideConfig(
-                node = node,
-                routeMode = state.systemRouteMode,
-                domesticNode = nodes.firstOrNull { it.id == state.systemDomesticId },
-                foreignNode = nodes.firstOrNull { it.id == state.systemForeignId },
-                chainEnabled = state.systemChainEnabled,
-            ),
+            browser = if (restoreBrowser) {
+                ConfigBuilder.SideConfig(
+                    node = browserNode,
+                    routeMode = state.routeMode,
+                    domesticNode = nodes.firstOrNull { it.id == state.domesticId },
+                    foreignNode = nodes.firstOrNull { it.id == state.foreignId },
+                    chainEnabled = state.browserChainEnabled,
+                )
+            } else {
+                // 火狐版浏览器入口常驻：只开系统时浏览器侧按接管
+                // 走系统选择（同接管逻辑）
+                ConfigBuilder.SideConfig(
+                    node = node,
+                    routeMode = state.systemRouteMode,
+                    domesticNode = nodes.firstOrNull {
+                        it.id == state.systemDomesticId
+                    },
+                    foreignNode = nodes.firstOrNull {
+                        it.id == state.systemForeignId
+                    },
+                    chainEnabled = state.systemChainEnabled,
+                )
+            },
             system = ConfigBuilder.SideConfig(
                 node = node,
                 routeMode = state.systemRouteMode,
@@ -227,6 +392,16 @@ object CoreController : PlatformInterface, CommandServerHandler {
         return true
     }
 
+    /**
+     * 让下次 start 不走「配置未变跳过」：规则集文件原地更新
+     * （路径不变、配置字符串不变）后 UI 必须先调这个再
+     * applyCore，否则新规则集不会被内核重新加载。
+     */
+    @Synchronized
+    fun invalidateConfigCache() {
+        lastConfig = null
+    }
+
     @Synchronized
     fun stop() = stopLocked()
 
@@ -235,12 +410,14 @@ object CoreController : PlatformInterface, CommandServerHandler {
             listenPort = -1
             clashApiPort = -1
             tunActive = false
+            lastConfig = null
             return
         }
         commandServer = null
         listenPort = -1
         clashApiPort = -1
         tunActive = false
+        lastConfig = null
         runCatching { server.closeService() }
         runCatching { server.close() }
         // 内核关停后关 TUN fd（同 DigaBox stopBox 顺序）

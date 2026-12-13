@@ -96,12 +96,15 @@ import com.diga.gecko.core.V0214Logic;
 import com.diga.gecko.core.V0215Logic;
 import com.diga.gecko.core.V0216Logic;
 import com.diga.gecko.core.V0217Logic;
+import com.diga.gecko.core.V0218Logic;
+import com.diga.gecko.core.CoreController;
 import com.diga.gecko.data.Bookmark;
 import com.diga.gecko.data.BrowserDataLogic;
 import com.diga.gecko.data.BrowserSettings;
 import com.diga.gecko.data.BrowserState;
 import com.diga.gecko.data.BrowserStore;
 import com.diga.gecko.data.DownloadRecord;
+import com.diga.gecko.data.ExportImport;
 import com.diga.gecko.data.HistoryEntry;
 import com.diga.gecko.data.HomeShortcut;
 import com.diga.gecko.data.NodeProfile;
@@ -148,7 +151,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 火狐版（zz）v0.2.17：GeckoView 引擎 + sing-box 双开关，z 功能搬运版。
+ * 火狐版（zz）v0.2.18：GeckoView 引擎 + sing-box 双开关，z 功能搬运版。
  * Gecko prefs 静态指向固定本地 mixed 端口（HTTP 代理+随机账密认证，
  * 远程 DNS），内核常驻：
  * 浏览器关=direct、开=浏览器侧节点、只开系统=接管系统侧（fail-closed）。
@@ -165,8 +168,17 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE = 44;
     private static final int REQ_CAMERA = 45;
     private static final int REQ_WALLPAPER = 46;
+    private static final int REQ_EXPORT = 47;
+    private static final int REQ_IMPORT = 48;
+    private static final int REQ_EXPORT_BOOKMARKS = 49;
+    private static final int REQ_IMPORT_BOOKMARKS = 50;
+    private static final int REQ_WEB_PERM = 51;
+    private static final int REQ_NOTIFY = 52;
+    /** 设置版本号行点按打开的 GitHub Releases（下载新版）。 */
+    static final String GITHUB_RELEASES_URL =
+            "https://github.com/omgzoidberg-cell/zz/releases";
     private static final String HOME = "https://www.google.com/";
-    private static final String VERSION = "0.2.17";
+    private static final String VERSION = "0.2.18";
 
     private ProxyManager proxy;
     private BrowserStore browserStore;
@@ -344,6 +356,15 @@ public class MainActivity extends Activity {
     // 广告规则（内置 + 更新落盘 ad-rules.txt）
     private Set<String> adDomains = new HashSet<>();
 
+    // v0.2.18 无痕补漏：无痕下载记录只在内存、关无痕即清，
+    // 绝不落盘；网页权限待确认回调与站点记忆
+    private final Set<String> incognitoDownloadIds =
+            ConcurrentHashMap.newKeySet();
+    private GeckoSession.PermissionDelegate.Callback pendingAndroidPerm;
+    private Runnable pendingWebPermGranted;
+    private Runnable pendingWebPermDenied;
+    private boolean notifyPermAsked = false;
+
     // 文件上传待确认
     private GeckoSession.PromptDelegate.FilePrompt pendingFilePrompt;
     private GeckoResult<GeckoSession.PromptDelegate.PromptResponse> pendingFileResult;
@@ -372,6 +393,10 @@ public class MainActivity extends Activity {
         refreshHome();
         updateFabs();
 
+        // v0.2.18：浏览器开关进程重开自动恢复；恢复被阻止时提示
+        if (proxy.getBrowserRestoreNote() != null) {
+            toast(proxy.getBrowserRestoreNote());
+        }
         boolean systemOn = proxy.getSystemEnabled();
         if (systemOn && VpnService.prepare(this) == null) {
             startVpnService();
@@ -671,7 +696,8 @@ public class MainActivity extends Activity {
         saveBrowserData();
     }
 
-    private void saveBrowserData() {
+    /** 当前浏览器数据快照（保存/导出共用；无痕不进）。 */
+    private BrowserState currentBrowserState() {
         List<TabRecord> records = new ArrayList<>();
         String activeId = null;
         for (int i = 0; i < tabs.size(); i++) {
@@ -680,10 +706,14 @@ public class MainActivity extends Activity {
             records.add(new TabRecord(t.id, t.url, t.title, false));
             if (i == activeTab) activeId = t.id;
         }
-        BrowserState state = new BrowserState(
+        return new BrowserState(
                 new ArrayList<>(bookmarks), new ArrayList<>(history), settings,
-                records, activeId, new ArrayList<>(downloads),
+                records, activeId, persistableDownloads(),
                 new ArrayList<>(shortcuts), new ArrayList<>(recentlyClosed));
+    }
+
+    private void saveBrowserData() {
+        BrowserState state = currentBrowserState();
         // 串行队列合并：队列里已有待写时只换最新快照，
         // 写盘顺序永远与状态顺序一致（v0.2.17）
         pendingSaveState.set(state);
@@ -724,6 +754,15 @@ public class MainActivity extends Activity {
                 }
             });
         }
+    }
+
+    /** v0.2.18：无痕下载记录不落盘。 */
+    private List<DownloadRecord> persistableDownloads() {
+        List<DownloadRecord> out = new ArrayList<>();
+        for (DownloadRecord d : downloads) {
+            if (!incognitoDownloadIds.contains(d.getId())) out.add(d);
+        }
+        return out;
     }
 
     private void persistTabs() {
@@ -1092,7 +1131,7 @@ public class MainActivity extends Activity {
             public GeckoResult<String> onLoadError(GeckoSession s, String uri,
                     WebRequestError error) {
                 try {
-                    log("[resource] 加载失败 " + hostOf(uri) + " code=" + error.code
+                    log("[resource] 加载失败 " + hostOfTab(tab, uri) + " code=" + error.code
                             + " category=" + error.category);
                 } catch (Throwable ignored) {
                 }
@@ -1102,13 +1141,13 @@ public class MainActivity extends Activity {
         session.setProgressDelegate(new GeckoSession.ProgressDelegate() {
             @Override
             public void onPageStart(GeckoSession s, String url) {
-                log("[page] start " + hostOf(url));
+                log("[page] start " + hostOfTab(tab, url));
                 if (tab == currentTab()) progress.setVisibility(View.VISIBLE);
             }
 
             @Override
             public void onPageStop(GeckoSession s, boolean success) {
-                log("[page] stop success=" + success + " " + hostOf(tab.url));
+                log("[page] stop success=" + success + " " + hostOfTab(tab, tab.url));
                 if (tab == currentTab()) progress.setVisibility(View.GONE);
                 if (success) maybeAutoTranslate(tab);
             }
@@ -1146,7 +1185,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onCrash(GeckoSession s) {
-                log("[gecko] session crash " + hostOf(tab.url));
+                log("[gecko] session crash " + hostOfTab(tab, tab.url));
                 // 崩溃的实例禁止复用：置空后 ensure 建全新实例再 open
                 tab.session = null;
                 tab.sessionHandedToGecko = false;
@@ -1331,6 +1370,151 @@ public class MainActivity extends Activity {
                 return result;
             }
         });
+        // v0.2.18 网页权限询问：摄像头/麦克风/定位/通知弹窗，
+        // 记住站点选择（无痕不记住）；Android 运行时权限缺失
+        // 时先申请系统权限，再回网页。
+        session.setPermissionDelegate(
+                new GeckoSession.PermissionDelegate() {
+            @Override
+            public void onAndroidPermissionsRequest(GeckoSession s,
+                    String[] permissions, Callback callback) {
+                List<String> missing = new ArrayList<>();
+                for (String perm : permissions) {
+                    if (checkSelfPermission(perm)
+                            != PackageManager.PERMISSION_GRANTED) {
+                        missing.add(perm);
+                    }
+                }
+                if (missing.isEmpty()) {
+                    callback.grant();
+                    return;
+                }
+                pendingAndroidPerm = callback;
+                try {
+                    requestPermissions(
+                            missing.toArray(new String[0]), REQ_WEB_PERM);
+                } catch (Throwable e) {
+                    pendingAndroidPerm = null;
+                    callback.reject();
+                }
+            }
+
+            @Override
+            public GeckoResult<Integer> onContentPermissionRequest(
+                    GeckoSession s, ContentPermission perm) {
+                GeckoResult<Integer> result = new GeckoResult<>();
+                String host = hostOf(perm.uri);
+                String name = contentPermissionName(perm.permission);
+                if (name == null) {
+                    // 自动播放等非敏感权限不打扰，直接允许
+                    result.complete(ContentPermission.VALUE_ALLOW);
+                    return result;
+                }
+                String key = host + "|" + perm.permission;
+                if (!tab.incognito) {
+                    int remembered = getSharedPreferences(
+                            "site-permissions", MODE_PRIVATE)
+                            .getInt(key, -1);
+                    if (remembered >= 0) {
+                        result.complete(remembered);
+                        return result;
+                    }
+                }
+                Runnable grant = () -> result.complete(
+                        ContentPermission.VALUE_ALLOW);
+                Runnable deny = () -> result.complete(
+                        ContentPermission.VALUE_DENY);
+                // 定位需先有 Android 定位权限
+                if (perm.permission
+                        == PERMISSION_GEOLOCATION
+                        && checkSelfPermission(
+                                Manifest.permission.ACCESS_FINE_LOCATION)
+                                != PackageManager.PERMISSION_GRANTED
+                        && checkSelfPermission(
+                                Manifest.permission.ACCESS_COARSE_LOCATION)
+                                != PackageManager.PERMISSION_GRANTED) {
+                    pendingWebPermGranted = () ->
+                            promptContentPermission(tab, host, name, key,
+                                    grant, deny);
+                    pendingWebPermDenied = deny;
+                    try {
+                        requestPermissions(new String[]{
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION},
+                                REQ_WEB_PERM);
+                    } catch (Throwable e) {
+                        pendingWebPermGranted = null;
+                        pendingWebPermDenied = null;
+                        deny.run();
+                    }
+                    return result;
+                }
+                if (perm.permission
+                        == PERMISSION_DESKTOP_NOTIFICATION) {
+                    ensureNotificationPermission();
+                }
+                promptContentPermission(tab, host, name, key, grant, deny);
+                return result;
+            }
+
+            @Override
+            public void onMediaPermissionRequest(GeckoSession s,
+                    String uri, MediaSource[] video,
+                    MediaSource[] audio, MediaCallback callback) {
+                String host = hostOf(uri);
+                boolean wantVideo = video != null && video.length > 0;
+                boolean wantAudio = audio != null && audio.length > 0;
+                String what = wantVideo && wantAudio ? "摄像头和麦克风"
+                        : wantVideo ? "摄像头" : "麦克风";
+                List<String> missing = new ArrayList<>();
+                if (wantVideo && checkSelfPermission(
+                        Manifest.permission.CAMERA)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    missing.add(Manifest.permission.CAMERA);
+                }
+                if (wantAudio && checkSelfPermission(
+                        Manifest.permission.RECORD_AUDIO)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    missing.add(Manifest.permission.RECORD_AUDIO);
+                }
+                Runnable ask = () -> {
+                    try {
+                        dialogBuilder()
+                                .setTitle(host + " 请求使用" + what)
+                                .setMessage("允许后该网站可使用"
+                                        + what + "。")
+                                .setPositiveButton("允许", (d, w) ->
+                                        callback.grant(
+                                                wantVideo ? video[0]
+                                                        : null,
+                                                wantAudio ? audio[0]
+                                                        : null))
+                                .setNegativeButton("拒绝", (d, w) ->
+                                        callback.reject())
+                                .setOnCancelListener(d ->
+                                        callback.reject())
+                                .show();
+                    } catch (Throwable e) {
+                        callback.reject();
+                    }
+                };
+                if (!missing.isEmpty()) {
+                    pendingWebPermGranted = ask;
+                    pendingWebPermDenied = callback::reject;
+                    try {
+                        requestPermissions(
+                                missing.toArray(new String[0]),
+                                REQ_WEB_PERM);
+                    } catch (Throwable e) {
+                        pendingWebPermGranted = null;
+                        pendingWebPermDenied = null;
+                        callback.reject();
+                    }
+                } else {
+                    ask.run();
+                }
+            }
+        });
         // v0.2.6：媒体 delegate 全程 guard——旧版 onPlay 直调无保护的
         // startForegroundService，异常冒泡整 App 闪退（点播放就崩）。
         // 现在服务起不来只降级后台播放，视频前台继续播，[media] 记日志。
@@ -1338,13 +1522,13 @@ public class MainActivity extends Activity {
             @Override
             public void onActivated(GeckoSession s, MediaSession media) {
                 tab.mediaSession = media;
-                log("[media] activated " + hostOf(tab.url));
+                log("[media] activated " + hostOfTab(tab, tab.url));
             }
 
             @Override
             public void onDeactivated(GeckoSession s, MediaSession media) {
                 tab.mediaPlaying = false;
-                log("[media] deactivated " + hostOf(tab.url));
+                log("[media] deactivated " + hostOfTab(tab, tab.url));
                 MediaPlaybackService.stop(MainActivity.this);
             }
 
@@ -1352,16 +1536,17 @@ public class MainActivity extends Activity {
             public void onPlay(GeckoSession s, MediaSession media) {
                 tab.mediaSession = media;
                 tab.mediaPlaying = true;
+                ensureNotificationPermission();
                 boolean ok = MediaPlaybackService.start(MainActivity.this,
                         tab.incognito ? "zz" : tab.title);
-                log("[media] play " + hostOf(tab.url)
+                log("[media] play " + hostOfTab(tab, tab.url)
                         + " service=" + (ok ? "ok" : "degraded"));
             }
 
             @Override
             public void onPause(GeckoSession s, MediaSession media) {
                 tab.mediaPlaying = false;
-                log("[media] pause " + hostOf(tab.url));
+                log("[media] pause " + hostOfTab(tab, tab.url));
                 MediaPlaybackService.update(MainActivity.this,
                         tab.incognito ? "zz" : tab.title, false);
             }
@@ -1429,6 +1614,66 @@ public class MainActivity extends Activity {
         // v0.2.7：createSession 只建不 open。普通标签由
         // ensureSession open；弹窗标签把未打开实例返回给 Gecko
         // 由它 open（旧版在这里 open 后再返回 Gecko 必崩）。
+    }
+
+    /** 网页内容权限中文名；null=不打扰直接允许。 */
+    private String contentPermissionName(int permission) {
+        switch (permission) {
+            case GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION:
+                return "定位";
+            case GeckoSession.PermissionDelegate
+                    .PERMISSION_DESKTOP_NOTIFICATION:
+                return "通知";
+            case GeckoSession.PermissionDelegate
+                    .PERMISSION_PERSISTENT_STORAGE:
+                return "持久存储";
+            default:
+                return null;
+        }
+    }
+
+    private void promptContentPermission(Tab tab, String host,
+            String name, String key, Runnable grant, Runnable deny) {
+        try {
+            dialogBuilder()
+                    .setTitle(host + " 请求" + name + "权限")
+                    .setItems(new String[]{"允许", "始终允许", "拒绝",
+                            "始终拒绝"}, (d, which) -> {
+                        boolean allow = which == 0 || which == 1;
+                        boolean remember = which == 1 || which == 3;
+                        if (remember && !tab.incognito) {
+                            getSharedPreferences("site-permissions",
+                                    MODE_PRIVATE).edit()
+                                    .putInt(key, allow
+                                            ? GeckoSession.PermissionDelegate
+                                                    .ContentPermission
+                                                    .VALUE_ALLOW
+                                            : GeckoSession.PermissionDelegate
+                                                    .ContentPermission
+                                                    .VALUE_DENY)
+                                    .apply();
+                        }
+                        if (allow) grant.run();
+                        else deny.run();
+                    })
+                    .setOnCancelListener(d -> deny.run())
+                    .show();
+        } catch (Throwable e) {
+            deny.run();
+        }
+    }
+
+    /** v0.2.18：通知权限首次需要时申请（下载/后台播放通知）。 */
+    private void ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33 || notifyPermAsked) return;
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED) return;
+        notifyPermAsked = true;
+        try {
+            requestPermissions(new String[]{
+                    Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFY);
+        } catch (Throwable ignored) {
+        }
     }
 
     private void recordHistory(Tab tab) {
@@ -1584,6 +1829,14 @@ public class MainActivity extends Activity {
             tab.session = null;
             tab.sessionHandedToGecko = false;
         }
+        // v0.2.18：最后一个无痕标签关掉后清无痕下载记录
+        boolean anyIncognito = false;
+        for (Tab t : tabs) if (t.incognito) anyIncognito = true;
+        if (!anyIncognito && !incognitoDownloadIds.isEmpty()) {
+            downloads.removeIf(d -> incognitoDownloadIds
+                    .contains(d.getId()));
+            incognitoDownloadIds.clear();
+        }
         if (tabs.isEmpty()) {
             activeTab = 0;
             newTab(HOME, false, true);
@@ -1617,7 +1870,28 @@ public class MainActivity extends Activity {
         applyChromeStyle();
     }
 
+    /** v0.2.18：当前标签无痕时 FLAG_SECURE，最近任务缩略图打码。 */
+    private void syncIncognitoSecure() {
+        Tab tab = currentTab();
+        try {
+            if (tab != null && tab.incognito) {
+                getWindow().addFlags(
+                        WindowManager.LayoutParams.FLAG_SECURE);
+            } else {
+                getWindow().clearFlags(
+                        WindowManager.LayoutParams.FLAG_SECURE);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** v0.2.18：无痕标签日志不记域名。 */
+    private String hostOfTab(Tab tab, String url) {
+        return tab != null && tab.incognito ? "无痕" : hostOf(url);
+    }
+
     private void syncAddressBar() {
+        syncIncognitoSecure();
         Tab tab = currentTab();
         if (tab == null || addressBar == null) return;
         if (!addressBar.hasFocus()) {
@@ -2518,8 +2792,13 @@ public class MainActivity extends Activity {
     }
 
     private void showSuggestions(String query) {
+        // v0.2.18：无痕标签联想不查历史（只给书签），
+        // 避免无痕浏览痕迹经联想暴露
+        Tab cur = currentTab();
+        List<HistoryEntry> hist = cur != null && cur.incognito
+                ? new ArrayList<>() : history;
         List<kotlin.Pair<String, String>> items = BrowserDataLogic.INSTANCE
-                .suggestions(query, history, bookmarks, 8);
+                .suggestions(query, hist, bookmarks, 8);
         suggestBox.removeAllViews();
         if (items.isEmpty()) {
             suggestBox.setVisibility(View.GONE);
@@ -3020,6 +3299,11 @@ public class MainActivity extends Activity {
                 ? browserLatencyBusy : systemLatencyBusy;
         Long ms = side == ProxySide.BROWSER
                 ? browserLatencyMs : systemLatencyMs;
+        // v0.2.18：节点连续测速失败明确显示「节点不通」，
+        // 不假装已连接；点数字可重测
+        if (enabled && !busy && proxy.healthHint(side) != null) {
+            return proxy.healthHint(side);
+        }
         return V0211Logic.INSTANCE.latencyText(enabled, busy, ms);
     }
 
@@ -3392,7 +3676,7 @@ public class MainActivity extends Activity {
                         float dx = event.getX() - pullStartX;
                         if (pullRefreshDecision(t, v, dy, dx,
                                 V026Logic.PULL_REFRESH_TRIGGER_DP)) {
-                            log("[page] 下拉刷新 " + hostOf(t.url));
+                            log("[page] 下拉刷新 " + hostOfTab(t, t.url));
                             t.session.reload();
                         }
                     }
@@ -3766,6 +4050,9 @@ public class MainActivity extends Activity {
             } else {
                 subtitle = "失败" + (d.getError() != null ? " · " + d.getError() : "");
             }
+            if (incognitoDownloadIds.contains(d.getId())) {
+                subtitle = "无痕 · " + subtitle;
+            }
             // v0.2.13：点进行中暂停、点已暂停继续；已完成点按打开；
             // 长按菜单与右侧「⋯」保留
             TextView titleView = viaRow(d.getFileName(), subtitle, "⋯",
@@ -3960,7 +4247,8 @@ public class MainActivity extends Activity {
             if (deletedDownloadIds.contains(record.getId())) return;
             // v0.2.17：纯进度最多 5 秒落一次盘，状态变化必落，
             // 不再每 0.3 秒全量写 browser.json
-            boolean persist = V0217Logic.INSTANCE.shouldPersistDownload(
+            boolean persist = !incognitoDownloadIds.contains(record.getId())
+                    && V0217Logic.INSTANCE.shouldPersistDownload(
                     record.getStatus(), System.currentTimeMillis(),
                     lastDownloadPersistMs);
             if (persist) {
@@ -3978,7 +4266,9 @@ public class MainActivity extends Activity {
                 }
             }
             downloads.add(0, record);
-            saveBrowserData();
+            if (!incognitoDownloadIds.contains(record.getId())) {
+                saveBrowserData();
+            }
             lastDownloadPersistMs = System.currentTimeMillis();
         });
     }
@@ -4671,11 +4961,28 @@ public class MainActivity extends Activity {
                 showSettingsPage();
             });
         }
+        viaSection("数据");
+        viaRow("导出数据", "书签/历史/节点/订阅/设置等，不含登录状态",
+                null, v -> exportData());
+        viaRow("导入数据", "从导出文件恢复，导入前自动备份当前数据",
+                null, v -> importData());
+        viaRow("导出书签", "标准 HTML，其他浏览器可导入",
+                null, v -> exportBookmarksHtml());
+        viaRow("导入书签", "从 HTML 书签文件导入",
+                null, v -> importBookmarksHtml());
+        viaSection("代理与后台");
+        viaRow("更新分流规则", rulesetVersionLabel(), null,
+                v -> updateRulesets());
+        viaRow("后台运行设置", "浏览器代理被系统杀掉时在此放行",
+                null, v -> openBatterySettings());
         viaSection("关于");
         // v0.2.16 设置清理：日志/上传自测入口去掉；日志后台
         // 保留，长按版本号调取（页面菜单里也有日志入口）。
-        TextView versionRow = viaRow("zz", "火狐引擎 · v" + VERSION,
-                null, null);
+        // v0.2.18：点按版本号行打开 GitHub Releases 下载新版，
+        // 长按仍进日志（v0.2.16 入口保留）
+        TextView versionRow = viaRow("zz",
+                "火狐引擎 · v" + VERSION + " · 点按打开 GitHub 下载新版",
+                "›", v -> openUrlNewTab(GITHUB_RELEASES_URL, false));
         View versionRowParent = (View) versionRow.getParent().getParent();
         versionRowParent.setOnLongClickListener(v -> {
             refreshLog();
@@ -4939,6 +5246,377 @@ public class MainActivity extends Activity {
         }, "ad-rules").start();
     }
 
+    // ------------------------------------------------ 数据导出/导入 v0.2.18
+
+    /** 导出全量数据（签名迁移备份）：先警告含节点密钥，再选保存位置。 */
+    private void exportData() {
+        dialogBuilder()
+                .setTitle("导出数据")
+                .setMessage(ExportImport.SECRET_WARNING + "\n\n"
+                        + ExportImport.NO_COOKIES_NOTICE + "\n\n包含："
+                        + ExportImport.EXPORT_INCLUDES)
+                .setPositiveButton("继续导出", (d, w) -> {
+                    Intent intent = new Intent(
+                            Intent.ACTION_CREATE_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType(ExportImport.MIME_JSON);
+                    intent.putExtra(Intent.EXTRA_TITLE,
+                            ExportImport.INSTANCE.exportFileName(
+                                    System.currentTimeMillis()));
+                    try {
+                        startActivityForResult(intent, REQ_EXPORT);
+                    } catch (Throwable e) {
+                        toast("打不开文件选择器");
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void writeExportTo(Uri uri) {
+        new Thread(() -> {
+            try {
+                String wallpaper64 = null;
+                File custom = wallpaperCustomFile();
+                if (custom.exists() && custom.length() > 0
+                        && custom.length() < 8 * 1024 * 1024) {
+                    wallpaper64 = android.util.Base64.encodeToString(
+                            Files.readAllBytes(custom.toPath()),
+                            android.util.Base64.NO_WRAP);
+                }
+                String text = ExportImport.INSTANCE.exportFull(
+                        currentBrowserState(), proxy.getState(), VERSION,
+                        System.currentTimeMillis(), wallpaper64);
+                try (OutputStream out = getContentResolver()
+                        .openOutputStream(uri)) {
+                    if (out == null) throw new java.io.IOException("打不开文件");
+                    out.write(text.getBytes(StandardCharsets.UTF_8));
+                }
+                handler.post(() -> toast("数据已导出，妥善保管这个文件"));
+            } catch (Throwable e) {
+                log("[export] 导出失败：" + e.getMessage());
+                handler.post(() -> toast("导出失败：" + e.getMessage()));
+            }
+        }, "export-data").start();
+    }
+
+    private void importData() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        try {
+            startActivityForResult(intent, REQ_IMPORT);
+        } catch (Throwable e) {
+            toast("打不开文件选择器");
+        }
+    }
+
+    private String readTextFrom(Uri uri, int maxChars) throws Exception {
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new java.io.IOException("打不开文件");
+            java.io.ByteArrayOutputStream buf =
+                    new java.io.ByteArrayOutputStream();
+            byte[] chunk = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(chunk)) >= 0) {
+                buf.write(chunk, 0, n);
+                if (buf.size() > maxChars * 3L) {
+                    throw new IllegalStateException("文件太大了");
+                }
+            }
+            return buf.toString("UTF-8");
+        }
+    }
+
+    private void handleImportFile(Uri uri) {
+        new Thread(() -> {
+            try {
+                String text = readTextFrom(uri,
+                        ExportImport.MAX_IMPORT_CHARS);
+                ExportImport.ExportBundle bundle =
+                        ExportImport.INSTANCE.parseFull(text);
+                ExportImport.ImportPreview preview =
+                        ExportImport.INSTANCE.preview(bundle);
+                handler.post(() -> confirmImport(bundle, preview));
+            } catch (ExportImport.ExportImportException e) {
+                handler.post(() -> toast(e.getMessage()));
+            } catch (Throwable e) {
+                log("[import] 读取失败：" + e.getMessage());
+                handler.post(() -> toast("导入失败：" + e.getMessage()));
+            }
+        }, "import-data").start();
+    }
+
+    private void confirmImport(ExportImport.ExportBundle bundle,
+            ExportImport.ImportPreview preview) {
+        String when = new SimpleDateFormat("yyyy-MM-dd HH:mm",
+                Locale.ROOT).format(new Date(preview.getExportedAt()));
+        dialogBuilder()
+                .setTitle("导入数据")
+                .setMessage("导出于 " + when + "（v"
+                        + preview.getAppVersion() + "）\n"
+                        + "书签 " + preview.getBookmarkCount()
+                        + " · 历史 " + preview.getHistoryCount()
+                        + " · 节点 " + preview.getNodeCount()
+                        + " · 订阅 " + preview.getSubscriptionCount()
+                        + "\n\n合并：与现有数据合并去重，保留当前选择\n"
+                        + "覆盖：" + ExportImport.OVERWRITE_WARNING
+                        + "\n导入前会自动备份当前数据。")
+                .setPositiveButton("合并导入", (d, w) ->
+                        applyImport(bundle,
+                                ExportImport.MergeStrategy.MERGE))
+                .setNeutralButton("覆盖导入", (d, w) ->
+                        applyImport(bundle,
+                                ExportImport.MergeStrategy.OVERWRITE))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void applyImport(ExportImport.ExportBundle bundle,
+            ExportImport.MergeStrategy strategy) {
+        new Thread(() -> {
+            try {
+                // 导入前自动备份当前数据到内部 backups 目录
+                File backupDir = new File(getFilesDir(), "backups");
+                backupDir.mkdirs();
+                String backupText = ExportImport.INSTANCE.exportFull(
+                        currentBrowserState(), proxy.getState(), VERSION,
+                        System.currentTimeMillis(), null);
+                SafeFiles.INSTANCE.writeAtomic(new File(backupDir,
+                        ExportImport.INSTANCE.backupFileName(
+                                System.currentTimeMillis())), backupText);
+                ExportImport.MergeResult result = ExportImport.INSTANCE
+                        .applyImport(currentBrowserState(),
+                                proxy.getState(), bundle, strategy);
+                handler.post(() -> finishImport(result));
+            } catch (Throwable e) {
+                log("[import] 导入失败：" + e.getMessage());
+                handler.post(() -> toast("导入失败：" + e.getMessage()));
+            }
+        }, "apply-import").start();
+    }
+
+    private void finishImport(ExportImport.MergeResult result) {
+        BrowserState browser = result.getBrowser();
+        bookmarks.clear();
+        bookmarks.addAll(browser.getBookmarks());
+        history.clear();
+        history.addAll(browser.getHistory());
+        settings = browser.getSettings();
+        shortcuts = new ArrayList<>(BrowserDataLogic.INSTANCE
+                .migrateShortcuts(browser.getShortcuts()));
+        recentlyClosed.clear();
+        recentlyClosed.addAll(browser.getRecentlyClosed());
+        proxy.replaceState(result.getNodeState());
+        if (result.getCustomWallpaperBase64() != null) {
+            try {
+                File custom = wallpaperCustomFile();
+                custom.getParentFile().mkdirs();
+                Files.write(custom.toPath(), android.util.Base64.decode(
+                        result.getCustomWallpaperBase64(),
+                        android.util.Base64.NO_WRAP));
+            } catch (Throwable e) {
+                log("[import] 壁纸写回失败：" + e.getMessage());
+            }
+        }
+        saveBrowserData();
+        applyTheme();
+        refreshHome();
+        applyWallpaperToHome();
+        applyCoreThen(null);
+        ExportImport.ImportStats stats = result.getStats();
+        toast("导入完成：书签+" + stats.getBookmarksAdded()
+                + " 节点+" + stats.getNodesAdded()
+                + "（当前数据已自动备份）");
+        if ("settings".equals(currentListKind)) showSettingsPage();
+    }
+
+    private void exportBookmarksHtml() {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType(ExportImport.MIME_HTML);
+        intent.putExtra(Intent.EXTRA_TITLE,
+                ExportImport.INSTANCE.bookmarksHtmlFileName(
+                        System.currentTimeMillis()));
+        try {
+            startActivityForResult(intent, REQ_EXPORT_BOOKMARKS);
+        } catch (Throwable e) {
+            toast("打不开文件选择器");
+        }
+    }
+
+    private void importBookmarksHtml() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        try {
+            startActivityForResult(intent, REQ_IMPORT_BOOKMARKS);
+        } catch (Throwable e) {
+            toast("打不开文件选择器");
+        }
+    }
+
+    private void handleBookmarksHtml(Uri uri, boolean exporting) {
+        new Thread(() -> {
+            try {
+                if (exporting) {
+                    String html = ExportImport.INSTANCE
+                            .exportBookmarksHtml(
+                                    new ArrayList<>(bookmarks),
+                                    System.currentTimeMillis());
+                    try (OutputStream out = getContentResolver()
+                            .openOutputStream(uri)) {
+                        if (out == null) {
+                            throw new java.io.IOException("打不开文件");
+                        }
+                        out.write(html.getBytes(StandardCharsets.UTF_8));
+                    }
+                    handler.post(() -> toast("书签已导出"));
+                } else {
+                    String html = readTextFrom(uri,
+                            ExportImport.MAX_IMPORT_CHARS);
+                    ExportImport.HtmlImportResult parsed =
+                            ExportImport.INSTANCE.parseBookmarksHtml(
+                                    html, System.currentTimeMillis(),
+                                    false);
+                    ExportImport.BookmarkMergeResult merged =
+                            ExportImport.INSTANCE.mergeBookmarks(
+                                    new ArrayList<>(bookmarks),
+                                    parsed.getBookmarks());
+                    handler.post(() -> {
+                        bookmarks.clear();
+                        bookmarks.addAll(merged.getBookmarks());
+                        saveBrowserData();
+                        toast("书签导入完成：新增 "
+                                + merged.getAdded() + " 条");
+                        if ("settings".equals(currentListKind)) {
+                            showSettingsPage();
+                        }
+                    });
+                }
+            } catch (Throwable e) {
+                log("[import] 书签 HTML 处理失败：" + e.getMessage());
+                handler.post(() -> toast("处理失败：" + e.getMessage()));
+            }
+        }, "bookmarks-html").start();
+    }
+
+    /** 分流规则版本标签（设置行副标题）。 */
+    private String rulesetVersionLabel() {
+        android.content.SharedPreferences meta = getSharedPreferences(
+                V0218Logic.RULESET_META_PREFS, MODE_PRIVATE);
+        String date = meta.getString(
+                V0218Logic.RULESET_META_GEOSITE_DATE, null);
+        return date == null ? "内置规则，点按更新到最新"
+                : "已更新 " + date + "，点按再次更新";
+    }
+
+    /**
+     * v0.2.18 规则集应用内更新：下载 geosite/geoip-cn .srs，
+     * 全量校验后原子替换，失败保留旧版；替换后失效配置缓存
+     * 并重建内核生效。下载走 appRoute（跟随代理现状）。
+     */
+    private void updateRulesets() {
+        toast("更新分流规则中…");
+        new Thread(() -> {
+            try {
+                File dir = CoreController.INSTANCE.ruleSetDirFile(this);
+                dir.mkdirs();
+                String[][] jobs = {
+                        {V0218Logic.RULESET_GEOSITE_CN_URL,
+                                V0218Logic.RULESET_GEOSITE_CN_FILE},
+                        {V0218Logic.RULESET_GEOIP_CN_URL,
+                                V0218Logic.RULESET_GEOIP_CN_FILE},
+                };
+                // 先全部下载+校验，任一失败整批不替换，保留旧版
+                java.util.Map<String, byte[]> downloaded =
+                        new java.util.HashMap<>();
+                for (String[] job : jobs) {
+                    kotlin.Pair<byte[], String> resp =
+                            ProxyHttp.INSTANCE.getBytes(job[0],
+                                    proxy.appRoute(), "Mozilla/5.0",
+                                    16 * 1024 * 1024, 15000, 30000);
+                    String error = V0218Logic.INSTANCE
+                            .validateRuleSetBytes(resp.getFirst());
+                    if (error != null) {
+                        throw new IllegalStateException(
+                                job[1] + " 校验失败：" + error);
+                    }
+                    downloaded.put(job[1], resp.getFirst());
+                }
+                for (String[] job : jobs) {
+                    File tmp = new File(dir, job[1] + ".tmp");
+                    Files.write(tmp.toPath(), downloaded.get(job[1]));
+                    File target = new File(dir, job[1]);
+                    if (!tmp.renameTo(target)) {
+                        Files.copy(tmp.toPath(), target.toPath(),
+                                java.nio.file.StandardCopyOption
+                                        .REPLACE_EXISTING);
+                        tmp.delete();
+                    }
+                }
+                String today = new SimpleDateFormat("yyyy-MM-dd",
+                        Locale.ROOT).format(new Date());
+                getSharedPreferences(V0218Logic.RULESET_META_PREFS,
+                        MODE_PRIVATE).edit()
+                        .putString(V0218Logic.RULESET_META_GEOSITE_DATE,
+                                today)
+                        .putString(V0218Logic.RULESET_META_GEOIP_DATE,
+                                today)
+                        .putLong(V0218Logic.RULESET_META_UPDATED_AT,
+                                System.currentTimeMillis())
+                        .apply();
+                CoreController.INSTANCE.invalidateConfigCache();
+                handler.post(() -> {
+                    toast("分流规则已更新");
+                    applyCoreThen(null);
+                    if ("settings".equals(currentListKind)) {
+                        showSettingsPage();
+                    }
+                });
+            } catch (Throwable e) {
+                log("[ruleset] 更新失败，保留旧版：" + e.getMessage());
+                handler.post(() -> toast("规则更新失败，已保留旧版"));
+            }
+        }, "ruleset-update").start();
+    }
+
+    /**
+     * v0.2.18 后台运行引导：浏览器代理内核在进程内，vivo 省电
+     * 杀进程会断。引导去系统电池优化白名单 + vivo 自启动/
+     * 后台耗电管理（入口因机型而异，逐个尝试，失败给文字指引）。
+     */
+    private void openBatterySettings() {
+        dialogBuilder()
+                .setTitle("后台运行设置")
+                .setMessage("只开浏览器代理时，系统省电可能杀掉 zz"
+                        + "导致断开。建议：\n"
+                        + "1. 电池优化里把 zz 设为不限制\n"
+                        + "2. vivo 设置 → 电池 → 后台耗电管理，"
+                        + "允许 zz 后台运行\n"
+                        + "3. 最近任务里下拉锁定 zz")
+                .setPositiveButton("去电池优化设置", (d, w) -> {
+                    try {
+                        Intent intent = new Intent(
+                                android.provider.Settings
+                                        .ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                        intent.setData(Uri.parse(
+                                "package:" + getPackageName()));
+                        startActivity(intent);
+                    } catch (Throwable e) {
+                        try {
+                            startActivity(new Intent(
+                                    android.provider.Settings
+                                            .ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                        } catch (Throwable e2) {
+                            toast("打不开系统设置，手动去电池设置里找 zz");
+                        }
+                    }
+                })
+                .setNegativeButton("知道了", null)
+                .show();
+    }
+
     // ------------------------------------------------------------ 页面菜单/长按
 
     private void showPageMenu() {
@@ -5114,10 +5792,12 @@ public class MainActivity extends Activity {
                             showQrDialog(link);
                             break;
                         case "下载链接":
-                            startDownload(link, null, tab.url);
+                            startDownload(link, null, tab.url,
+                                    tab.incognito);
                             break;
                         case "保存图片":
-                            startDownload(src, "image/*", tab.url);
+                            startDownload(src, "image/*", tab.url,
+                                    tab.incognito);
                             break;
                         case "复制图片地址":
                             copyToClipboard(src);
@@ -5160,6 +5840,8 @@ public class MainActivity extends Activity {
         DownloadRecord record = new DownloadRecord(id, fileName, url, total, 0,
                 "RUNNING", System.currentTimeMillis(), null, contentType, null,
                 0, etag, lastModified);
+        if (tab.incognito) incognitoDownloadIds.add(id);
+        ensureNotificationPermission();
         upsertDownload(record);
         toast("开始下载 " + fileName);
         if (response.body != null) externalDownloadStreams.put(id, response.body);
@@ -5187,14 +5869,14 @@ public class MainActivity extends Activity {
             } catch (Throwable e) {
                 if (e instanceof DownloadManager.IncompleteException) {
                     // 断流不完整：转已暂停保留 partial，点继续续传
-                    log("[download] 不完整 " + hostOf(url));
+                    log("[download] 不完整 " + downloadHostForLog(id, url));
                     upsertDownload(copyDownload(record, "PAUSED",
                             tracker.downloaded, null, e.getMessage(), 0));
                     DownloadNotifier.INSTANCE.paused(this, id, fileName,
                             tracker.downloaded, record.getTotalBytes());
                     handler.post(() -> toast("下载不完整，已暂停可继续"));
                 } else if (pausedDownloadIds.contains(id)) {
-                    log("[download] 已暂停 " + hostOf(url));
+                    log("[download] 已暂停 " + downloadHostForLog(id, url));
                     upsertDownload(copyDownload(record, "PAUSED",
                             tracker.downloaded, null, null, 0));
                     DownloadNotifier.INSTANCE.paused(this, id, fileName,
@@ -5204,7 +5886,8 @@ public class MainActivity extends Activity {
                             || V022Logic.INSTANCE
                                     .isCancelledError(e.getMessage());
                     log("[download] " + (cancelled ? "已取消 " : "失败 ")
-                            + hostOf(url) + "：" + e.getMessage());
+                            + downloadHostForLog(id, url) + "："
+                            + e.getMessage());
                     upsertDownload(copyDownload(record, "FAILED",
                             tracker.downloaded, null,
                             cancelled ? "已取消" : e.getMessage(), 0));
@@ -5279,11 +5962,14 @@ public class MainActivity extends Activity {
     }
 
     /** 长按下载：经 ProxyHttp 走内核（fail-closed），同 z。 */
-    private void startDownload(String url, String mime, String referer) {
+    private void startDownload(String url, String mime, String referer,
+            boolean incognito) {
         String id = UUID.randomUUID().toString();
         String fileName = DownloadLogic.INSTANCE.guessFileName(url, null, mime);
         DownloadRecord record = new DownloadRecord(id, fileName, url, -1, 0,
                 "RUNNING", System.currentTimeMillis(), null, mime, null, 0);
+        if (incognito) incognitoDownloadIds.add(id);
+        ensureNotificationPermission();
         upsertDownload(record);
         toast("开始下载 " + fileName);
         runHttpDownload(record, 0, referer);
@@ -5319,7 +6005,7 @@ public class MainActivity extends Activity {
                         record.getEtag(), record.getLastModified(),
                         record.getTotalBytes(),
                         notice -> {
-                            log("[download] " + notice + " " + hostOf(url));
+                            log("[download] " + notice + " " + downloadHostForLog(id, url));
                             handler.post(() -> toast(notice));
                             return kotlin.Unit.INSTANCE;
                         },
@@ -5348,7 +6034,7 @@ public class MainActivity extends Activity {
                 handler.post(() -> toast("下载完成 " + result.getFileName()));
             } catch (DownloadManager.IncompleteException e) {
                 // 断流不完整：转已暂停保留 partial，点继续续传
-                log("[download] 不完整 " + hostOf(url));
+                log("[download] 不完整 " + downloadHostForLog(id, url));
                 upsertDownload(copyDownload(record, "PAUSED",
                         e.getDownloadedBytes(), null, e.getMessage(), 0));
                 DownloadNotifier.INSTANCE.paused(this, id,
@@ -5356,7 +6042,7 @@ public class MainActivity extends Activity {
                         record.getTotalBytes());
                 handler.post(() -> toast("下载不完整，已暂停可继续"));
             } catch (DownloadManager.PausedException e) {
-                log("[download] 已暂停 " + hostOf(url));
+                log("[download] 已暂停 " + downloadHostForLog(id, url));
                 upsertDownload(copyDownload(record, "PAUSED",
                         e.getDownloadedBytes(), null, null, 0));
                 DownloadNotifier.INSTANCE.paused(this, id,
@@ -5366,7 +6052,8 @@ public class MainActivity extends Activity {
                 boolean cancelled = cancelledDownloadIds.contains(id)
                         || V022Logic.INSTANCE.isCancelledError(e.getMessage());
                 log("[download] " + (cancelled ? "已取消 " : "失败 ")
-                        + hostOf(url) + "：" + e.getMessage());
+                        + downloadHostForLog(id, url) + "："
+                        + e.getMessage());
                 if (!cancelled && resumeFrom > 0) {
                     // 续传失败：保留已暂停+partial，可再点继续重试
                     upsertDownload(copyDownload(record, "PAUSED",
@@ -5406,20 +6093,22 @@ public class MainActivity extends Activity {
             if (bridge != null) bridge.retryInstall();
             return;
         }
-        log("[translate] 请求提取 " + hostOf(tab.url));
+        log("[translate] 请求提取 " + hostOfTab(tab, tab.url));
         tab.translating = true;
         pendingTranslate.put(tab.url, tab);
         bridge.requestExtract(tab.url);
         handler.postDelayed(() -> {
             if (pendingTranslate.remove(tab.url) != null) {
                 tab.translating = false;
-                log("[translate] 提取超时 " + hostOf(tab.url));
+                log("[translate] 提取超时 " + hostOfTab(tab, tab.url));
             }
         }, 11000);
     }
 
     private void maybeAutoTranslate(Tab tab) {
-        if (tab.home || tab.translated || tab.translating) return;
+        // v0.2.18：无痕不自动翻译（正文不外发），手动点译仍可
+        if (tab.home || tab.incognito || tab.translated
+                || tab.translating) return;
         if (!AutoTranslateLogic.INSTANCE.matches(
                 settings.getAutoTranslateDomains(), tab.url)) return;
         handler.postDelayed(() -> {
@@ -5494,7 +6183,7 @@ public class MainActivity extends Activity {
             try {
                 translateTexts(tab, ids, texts, order);
             } catch (Throwable e) {
-                log("[translate] 失败 " + hostOf(tab.url) + "：" + e.getMessage());
+                log("[translate] 失败 " + hostOfTab(tab, tab.url) + "：" + e.getMessage());
                 handler.post(() -> {
                     tab.translating = false;
                     updateFabs();
@@ -5518,9 +6207,11 @@ public class MainActivity extends Activity {
                 results[idx] = text;
                 continue;
             }
-            String cached;
-            synchronized (translateCache) {
-                cached = translateCache.get(text);
+            String cached = null;
+            if (!tab.incognito) {
+                synchronized (translateCache) {
+                    cached = translateCache.get(text);
+                }
             }
             if (cached != null) {
                 results[idx] = cached;
@@ -5542,7 +6233,7 @@ public class MainActivity extends Activity {
                     String out = translated.get(i);
                     if (out == null) continue;
                     String original = groupTexts.get(i);
-                    synchronized (translateCache) {
+                    if (!tab.incognito) synchronized (translateCache) {
                         LinkedHashMap<String, String> next = new LinkedHashMap<>(
                                 TranslateLogic.INSTANCE.cachePut(
                                         translateCache, original, out, 600));
@@ -5557,7 +6248,8 @@ public class MainActivity extends Activity {
                 // 渐进填回已完成部分
                 applyTranslations(tab, ids, results);
             }
-            persistTranslateCache();
+            // v0.2.18：无痕译文不落盘
+            if (!tab.incognito) persistTranslateCache();
         }
         boolean anyTranslated = false;
         for (int i = 0; i < results.length; i++) {
@@ -5572,7 +6264,7 @@ public class MainActivity extends Activity {
             tab.translated = translatedOk;
             updateFabs();
             if (!translatedOk && !reasons.isEmpty()) {
-                log("[translate] 全部失败 " + hostOf(tab.url) + "："
+                log("[translate] 全部失败 " + hostOfTab(tab, tab.url) + "："
                         + TranslateLogic.INSTANCE.describeFailure(reasons));
             }
         });
@@ -5730,6 +6422,25 @@ public class MainActivity extends Activity {
             startActivityForResult(new Intent(this, QrScannerActivity.class),
                     REQ_QR);
         }
+        if (requestCode == REQ_WEB_PERM) {
+            boolean anyGranted = false;
+            for (int r : grantResults) {
+                if (r == PackageManager.PERMISSION_GRANTED) {
+                    anyGranted = true;
+                }
+            }
+            if (pendingAndroidPerm != null) {
+                if (anyGranted) pendingAndroidPerm.grant();
+                else pendingAndroidPerm.reject();
+                pendingAndroidPerm = null;
+            }
+            Runnable granted = pendingWebPermGranted;
+            Runnable denied = pendingWebPermDenied;
+            pendingWebPermGranted = null;
+            pendingWebPermDenied = null;
+            if (anyGranted && granted != null) granted.run();
+            else if (denied != null) denied.run();
+        }
     }
 
     private void handleQrText(String raw) {
@@ -5821,6 +6532,26 @@ public class MainActivity extends Activity {
                 }
             } else {
                 qrForNodeImport = false;
+            }
+        } else if (requestCode == REQ_EXPORT
+                || requestCode == REQ_EXPORT_BOOKMARKS) {
+            if (resultCode == RESULT_OK && data != null
+                    && data.getData() != null) {
+                if (requestCode == REQ_EXPORT) {
+                    writeExportTo(data.getData());
+                } else {
+                    handleBookmarksHtml(data.getData(), true);
+                }
+            }
+        } else if (requestCode == REQ_IMPORT
+                || requestCode == REQ_IMPORT_BOOKMARKS) {
+            if (resultCode == RESULT_OK && data != null
+                    && data.getData() != null) {
+                if (requestCode == REQ_IMPORT) {
+                    handleImportFile(data.getData());
+                } else {
+                    handleBookmarksHtml(data.getData(), false);
+                }
             }
         } else if (requestCode == REQ_WALLPAPER) {
             if (resultCode == RESULT_OK && data != null
@@ -6682,6 +7413,10 @@ public class MainActivity extends Activity {
             sb.append("读取失败：").append(e.getMessage());
         }
         logText.setText(sb.toString());
+    }
+
+    private String downloadHostForLog(String id, String url) {
+        return incognitoDownloadIds.contains(id) ? "无痕" : hostOf(url);
     }
 
     private String hostOf(String url) {
