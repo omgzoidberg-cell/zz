@@ -1,5 +1,8 @@
 #!/bin/bash
-# f（火狐版）构建：Gradle 部分构建 + 手工 javac/d8（同 z 流程）
+# zz 构建（旧 Gradle 路径）：Gradle 部分构建 + 手工 javac/d8。
+# 签名默认正式签名（~/workspace/zz-signing/，密码 env: 传递不打印）；
+# ZZ_SIGN=debug 仅本地测试，产物 ~/workspace/火狐-debug.apk，不可交付。
+# 正式交付以 manual-build.py 为准。
 set -e
 cd ~/workspace/diga-gecko
 source ~/toolchain/env.sh
@@ -46,8 +49,20 @@ zip -qd $WORK/app-unsigned.apk "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.MF" 
 
 echo "== zipalign + sign"
 $BT/zipalign -f 4 $WORK/app-unsigned.apk $WORK/app-aligned.apk
-$BT/apksigner sign --ks ~/toolchain/debug.keystore --ks-pass pass:android \
-  --key-pass pass:android --out ~/workspace/火狐.apk $WORK/app-aligned.apk
-$BT/apksigner verify --print-certs ~/workspace/火狐.apk | head -3
-ls -lh ~/workspace/火狐.apk
-unzip -l ~/workspace/火狐.apk | grep -E "classes.*dex|\.so" | head -30
+if [ "$ZZ_SIGN" = "debug" ]; then
+  echo "警告：debug 签名本地测试包，不可交付、无法覆盖正式版"
+  OUT_APK=~/workspace/火狐-debug.apk
+  $BT/apksigner sign --ks ~/toolchain/debug.keystore --ks-pass pass:android \
+    --key-pass pass:android --out "$OUT_APK" $WORK/app-aligned.apk
+else
+  OUT_APK=~/workspace/火狐.apk
+  ZZ_KS_PASS=$(cat ~/workspace/zz-signing/keystore-password.txt) \
+  $BT/apksigner sign --ks ~/workspace/zz-signing/release.keystore \
+    --ks-key-alias zz-release \
+    --ks-pass env:ZZ_KS_PASS \
+    --key-pass env:ZZ_KS_PASS \
+    --out "$OUT_APK" $WORK/app-aligned.apk
+fi
+$BT/apksigner verify --print-certs "$OUT_APK" | head -3
+ls -lh "$OUT_APK"
+unzip -l "$OUT_APK" | grep -E "classes.*dex|\.so" | head -30

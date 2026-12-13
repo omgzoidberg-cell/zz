@@ -151,7 +151,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 火狐版（zz）v0.2.18：GeckoView 引擎 + sing-box 双开关，z 功能搬运版。
+ * 火狐版（zz）v0.2.19：GeckoView 引擎 + sing-box 双开关，z 功能搬运版。
  * Gecko prefs 静态指向固定本地 mixed 端口（HTTP 代理+随机账密认证，
  * 远程 DNS），内核常驻：
  * 浏览器关=direct、开=浏览器侧节点、只开系统=接管系统侧（fail-closed）。
@@ -178,7 +178,7 @@ public class MainActivity extends Activity {
     static final String GITHUB_RELEASES_URL =
             "https://github.com/omgzoidberg-cell/zz/releases";
     private static final String HOME = "https://www.google.com/";
-    private static final String VERSION = "0.2.18";
+    private static final String VERSION = "0.2.19";
 
     private ProxyManager proxy;
     private BrowserStore browserStore;

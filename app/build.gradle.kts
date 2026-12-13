@@ -10,16 +10,33 @@ android {
         applicationId = "com.diga.gecko"
         minSdk = 26
         targetSdk = 36
-        versionCode = 22
-        versionName = "0.2.18"
+        versionCode = 23
+        versionName = "0.2.19"
         ndk {
             abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    // v0.2.19 起交付版必须用正式签名（~/workspace/zz-signing/，
+    // 绝不进仓库）；密码构建时从密码文件读取，不写进代码。
+    // debug 构建仅本地测试，不可交付、无法覆盖正式版。
+    signingConfigs {
+        create("release") {
+            val signingDir = File(System.getProperty("user.home"), "workspace/zz-signing")
+            val passFile = File(signingDir, "keystore-password.txt")
+            if (passFile.exists()) {
+                storeFile = File(signingDir, "release.keystore")
+                storePassword = passFile.readText().trim()
+                keyAlias = "zz-release"
+                keyPassword = passFile.readText().trim()
+            }
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 

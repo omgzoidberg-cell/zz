@@ -1,5 +1,8 @@
 #!/bin/bash
+export LANG=C.UTF-8 LC_ALL=C.UTF-8
 export JAVA_TOOL_OPTIONS="-Dfile.encoding=UTF-8"
+export JAVA_HOME=$HOME/toolchain/jdk17
+export PATH=$JAVA_HOME/bin:$PATH
 set -e
 APK=${1:-~/workspace/火狐.apk}
 BT=~/toolchain/android-sdk/build-tools/37.0.0
@@ -15,7 +18,7 @@ with zipfile.ZipFile(apk) as z:
     homes = [n for n in dex if b'Lcom/diga/gecko/MainActivity;' in z.read(n)]
     assert len(homes) == 1, f"应用代码 dex 数 {homes}"
     app = z.read(homes[0])
-    for s in ['network.proxy.http', '节点不通', '导出数据', '导入数据', '更新分流规则', '后台运行设置', '点按打开 GitHub 下载新版', 'github.com/omgzoidberg-cell/zz/releases', 'syncIncognitoSecure', 'setPermissionDelegate', 'dns.alidns.com', 'doh.pub', 'evaluate', 'sniff', 'network.proxy.failover_direct', '0.2.18', 'moz-proxy', '下载不完整', '自动模式还缺', '源文件已变化', '网页缓存上限 300MB', '[resume]', 'requestNewSurface', 'finishShortcutDrag', '主页壁纸', '关闭标签', '新建标签', '安全连接', '壁纸', '缓存占用', 'browser.cache.disk.capacity', 'wallpaper', '[wallpaper]', '[cache]', 'solidSwitchTrack', 'copyUploadsThenConfirm', 'upload-cache', '上传自测', '[upload]', 'maybeAutoMeasureLatency', '链式代理', '国内节点做前置', 'muse.ai', 'getPullRefreshEnabled', '重连内核', '节点详情', '重连成功', '深色模式', '清除日志', '取消下载', 'vpn', '未连接', '添加到主页', '扫码导入节点', '本地节点', '已在主页', '这不是节点链接', '已连接', '文字大小', '删除', '下拉刷新', '松开刷新', '[media]', '[window]', '本站文字大小', '跟随全局', 'zz',
+    for s in ['network.proxy.http', '节点不通', '导出数据', '导入数据', '更新分流规则', '后台运行设置', '点按打开 GitHub 下载新版', 'github.com/omgzoidberg-cell/zz/releases', 'syncIncognitoSecure', 'setPermissionDelegate', 'dns.alidns.com', 'doh.pub', 'evaluate', 'sniff', 'network.proxy.failover_direct', '0.2.19', 'moz-proxy', '下载不完整', '自动模式还缺', '源文件已变化', '网页缓存上限 300MB', '[resume]', 'requestNewSurface', 'finishShortcutDrag', '主页壁纸', '关闭标签', '新建标签', '安全连接', '壁纸', '缓存占用', 'browser.cache.disk.capacity', 'wallpaper', '[wallpaper]', '[cache]', 'solidSwitchTrack', 'copyUploadsThenConfirm', 'upload-cache', '上传自测', '[upload]', 'maybeAutoMeasureLatency', '链式代理', '国内节点做前置', 'muse.ai', 'getPullRefreshEnabled', '重连内核', '节点详情', '重连成功', '深色模式', '清除日志', '取消下载', 'vpn', '未连接', '添加到主页', '扫码导入节点', '本地节点', '已在主页', '这不是节点链接', '已连接', '文字大小', '删除', '下拉刷新', '松开刷新', '[media]', '[window]', '本站文字大小', '跟随全局', 'zz',
               '上次崩溃堆栈', '出错了（没有闪退）', '允许翻译的网站',
               '下载列表', '广告/跟踪拦截', '浏览器标识', '添加订阅',
               '无痕标签', 'diga-bridge']:
@@ -87,5 +90,16 @@ if "$BT/aapt2" dump xmltree "$APK" --file AndroidManifest.xml | grep -q '\${appl
 fi
 echo "manifest 占位符 ok"
 $BT/aapt2 dump badging "$APK" | grep -E "package:|application:|native-code"
-$BT/apksigner verify --print-certs "$APK" | head -3
+# 签名断言：v0.2.19 起交付包必须是正式证书，debug 证书直接判失败
+# （正式证书 SHA-256 指纹可公开；旧 debug 指纹 3fd28d1c… 不得出现）
+# 中文文件名在 POSIX locale 下 Java 读不到，验签走 ASCII 临时链接
+ln -sf "$(readlink -f "$APK")" "$TMPD/verify.apk"
+CERTS=$($BT/apksigner verify --print-certs "$TMPD/verify.apk")
+echo "$CERTS" | head -3
+echo "$CERTS" | grep -qi "cb1ca125fc0b26934973f829a6bc15ac4304f57de333b8e8f57b8e2f3fd76e1e" \
+  || { echo "签名不是正式证书（zz-release），拒绝交付"; exit 1; }
+if echo "$CERTS" | grep -qi "3fd28d1cdfc842499e005d84b82be2ea8fa0626d856c4ad0f4c39583117d1366"; then
+  echo "仍是旧 debug 签名，拒绝交付"; exit 1
+fi
+echo "正式签名 ok"
 ls -lh "$APK"; sha256sum "$APK"

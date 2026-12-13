@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
-"""f 手工构建：Gradle daemon 回环在本机不可用时，用 aapt2/kotlinc/javac/d8 打包。
-依赖 AAR/JAR 已预下载到 ~/toolchain/local-maven。"""
+"""zz 手工构建：Gradle daemon 回环在本机不可用时，用 aapt2/kotlinc/javac/d8 打包。
+依赖 AAR/JAR 已预下载到 ~/toolchain/local-maven。
+签名：v0.2.19 起默认正式签名（~/workspace/zz-signing/release.keystore，
+密码只从同目录密码文件读入环境变量传给 apksigner，绝不打印）。
+ZZ_SIGN=debug 仅供本地测试，产物为 ~/workspace/火狐-debug.apk，不可交付、
+无法覆盖正式版。"""
 import os, re, shutil, subprocess, sys, zipfile
 import xml.etree.ElementTree as ET
 
@@ -90,11 +94,13 @@ DEPS = [
     ("org.jetbrains.kotlinx", "kotlinx-coroutines-core-jvm", "1.11.0"),
 ]
 
-def run(cmd, **kw):
+def run(cmd, env_extra=None, **kw):
     print("+", " ".join(cmd)[:220], flush=True)
     env = dict(os.environ)
     env["JAVA_HOME"] = f"{HOME}/toolchain/jdk17"
     env["PATH"] = f"{HOME}/toolchain/jdk17/bin:" + env.get("PATH", "")
+    if env_extra:
+        env.update(env_extra)  # 值不打印（如签名密码）
     subprocess.run(cmd, check=True, env=env, **kw)
 
 def dep_file(g, a, v):
@@ -228,8 +234,8 @@ def main():
                 "--java", f"{WORK}/gen",
                 "--min-sdk-version", "26",
                 "--target-sdk-version", "36",
-                "--version-code", "22",
-                "--version-name", "0.2.18",
+                "--version-code", "23",
+                "--version-name", "0.2.19",
                 "--auto-add-overlay"]
     if extra_packages:
         link_cmd += ["--extra-packages", extra_packages]
@@ -242,11 +248,11 @@ def main():
     with open(f"{bc_dir}/BuildConfig.java", "w") as f:
         f.write("""package com.diga.gecko;
 public final class BuildConfig {
-  public static final boolean DEBUG = true;
+  public static final boolean DEBUG = false;
   public static final String APPLICATION_ID = "com.diga.gecko";
-  public static final String BUILD_TYPE = "debug";
-  public static final int VERSION_CODE = 22;
-  public static final String VERSION_NAME = "0.2.18";
+  public static final String BUILD_TYPE = "release";
+  public static final int VERSION_CODE = 23;
+  public static final String VERSION_NAME = "0.2.19";
 }
 """)
 
@@ -318,10 +324,32 @@ public final class BuildConfig {
                 z.write(p, rel)
     aligned = f"{WORK}/aligned.apk"
     run([f"{BT}/zipalign", "-f", "-p", "4", unsigned, aligned])
-    out_apk = f"{HOME}/workspace/火狐.apk"
-    run([f"{BT}/apksigner", "sign", "--ks", f"{HOME}/toolchain/debug.keystore",
-         "--ks-pass", "pass:android", "--key-pass", "pass:android",
-         "--out", out_apk, aligned])
+    # 签名：默认正式签名（v0.2.19 起所有交付版必须用这把密钥）；
+    # ZZ_SIGN=debug 仅本地测试，产物单独命名，绝不覆盖交付包。
+    if os.environ.get("ZZ_SIGN") == "debug":
+        print("警告：debug 签名本地测试包，不可交付、无法覆盖正式版", flush=True)
+        out_apk = f"{HOME}/workspace/火狐-debug.apk"
+        run([f"{BT}/apksigner", "sign", "--ks", f"{HOME}/toolchain/debug.keystore",
+             "--ks-pass", "pass:android", "--key-pass", "pass:android",
+             "--out", out_apk, aligned])
+    else:
+        signing_dir = f"{HOME}/workspace/zz-signing"
+        keystore = f"{signing_dir}/release.keystore"
+        pass_file = f"{signing_dir}/keystore-password.txt"
+        assert os.path.exists(keystore), "缺正式签名 keystore，拒绝退回 debug 签名交付"
+        assert os.path.exists(pass_file), "缺正式签名密码文件，拒绝退回 debug 签名交付"
+        out_apk = f"{HOME}/workspace/火狐.apk"
+        # 密码读入环境变量以 env: 方式传递，不出现在命令行/日志里
+        # （file: 同一文件供 ks-pass+key-pass 会读到 EOF，不可用）
+        with open(pass_file, encoding="utf-8") as f:
+            ks_pass = f.read().strip()
+        assert ks_pass, "正式签名密码文件为空"
+        run([f"{BT}/apksigner", "sign", "--ks", keystore,
+             "--ks-key-alias", "zz-release",
+             "--ks-pass", "env:ZZ_KS_PASS",
+             "--key-pass", "env:ZZ_KS_PASS",
+             "--out", out_apk, aligned],
+            env_extra={"ZZ_KS_PASS": ks_pass})
     run([f"{BT}/apksigner", "verify", "--print-certs", out_apk])
     print("APK", out_apk, os.path.getsize(out_apk))
 
