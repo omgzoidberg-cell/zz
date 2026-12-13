@@ -119,6 +119,14 @@ class BrowserStore(private val file: File) {
                     })
                     put("pullRefreshEnabled",
                         state.settings.pullRefreshEnabled)
+                    put("wallpaperEnabled",
+                        state.settings.wallpaperEnabled)
+                    put("wallpaperMode", state.settings.wallpaperMode)
+                    put("wallpaperAttemptDate",
+                        state.settings.wallpaperAttemptDate)
+                    put("wallpaperDate", state.settings.wallpaperDate)
+                    put("wallpaperManualIdx",
+                        state.settings.wallpaperManualIdx)
                 },
             )
             put("tabs", tabsObj.optJSONArray("tabs") ?: JSONArray())
@@ -283,6 +291,14 @@ class BrowserStore(private val file: File) {
             siteTextZoom = parseSiteTextZoom(obj.optJSONObject("siteTextZoom")),
             // 老数据无此字段：默认开，保持 v0.2.6-v0.2.9 行为
             pullRefreshEnabled = obj.optBoolean("pullRefreshEnabled", true),
+            // v0.2.14 壁纸：老数据默认开必应每日一图
+            wallpaperEnabled = obj.optBoolean("wallpaperEnabled", true),
+            wallpaperMode = obj.optString("wallpaperMode")
+                .takeIf { it == "CUSTOM" } ?: "BING",
+            wallpaperAttemptDate = obj.optString("wallpaperAttemptDate"),
+            wallpaperDate = obj.optString("wallpaperDate"),
+            wallpaperManualIdx = obj.optInt("wallpaperManualIdx", 0)
+                .coerceIn(0, 7),
         )
     }
 

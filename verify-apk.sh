@@ -15,7 +15,7 @@ with zipfile.ZipFile(apk) as z:
     homes = [n for n in dex if b'Lcom/diga/gecko/MainActivity;' in z.read(n)]
     assert len(homes) == 1, f"应用代码 dex 数 {homes}"
     app = z.read(homes[0])
-    for s in ['network.proxy.socks_remote_dns', '0.2.13', 'solidSwitchTrack', 'copyUploadsThenConfirm', 'upload-cache', '上传自测', '[upload]', 'maybeAutoMeasureLatency', '链式代理', '国内节点做前置', 'muse.ai', 'getPullRefreshEnabled', '重连内核', '节点详情', '重连成功', '深色模式', '清除日志', '取消下载', 'vpn', '未连接', '添加到主页', '扫码导入节点', '本地节点', '已在主页', '这不是节点链接', '已连接', '文字大小', '删除', '下拉刷新', '松开刷新', '[media]', '[window]', '本站文字大小', '跟随全局', 'zz',
+    for s in ['network.proxy.socks_remote_dns', '0.2.14', '主页壁纸', '缓存占用', 'browser.cache.disk.capacity', 'wallpaper', '[wallpaper]', '[cache]', 'solidSwitchTrack', 'copyUploadsThenConfirm', 'upload-cache', '上传自测', '[upload]', 'maybeAutoMeasureLatency', '链式代理', '国内节点做前置', 'muse.ai', 'getPullRefreshEnabled', '重连内核', '节点详情', '重连成功', '深色模式', '清除日志', '取消下载', 'vpn', '未连接', '添加到主页', '扫码导入节点', '本地节点', '已在主页', '这不是节点链接', '已连接', '文字大小', '删除', '下拉刷新', '松开刷新', '[media]', '[window]', '本站文字大小', '跟随全局', 'zz',
               '上次崩溃堆栈', '出错了（没有闪退）', '允许翻译的网站',
               '下载列表', '广告/跟踪拦截', '浏览器标识', '添加订阅',
               '无痕标签', 'diga-bridge']:

@@ -79,6 +79,16 @@ data class BrowserSettings(
     val siteTextZoom: Map<String, Int> = emptyMap(),
     /** 下拉刷新开关（v0.2.10，默认开；老数据无字段按开处理）。 */
     val pullRefreshEnabled: Boolean = true,
+    /** 主页壁纸轮换开关（v0.2.14，默认开；关=纯白/纯黑主页）。 */
+    val wallpaperEnabled: Boolean = true,
+    /** 壁纸来源：BING=必应每日一图，CUSTOM=相册自选（v0.2.14）。 */
+    val wallpaperMode: String = "BING",
+    /** 上次尝试拉必应壁纸的日期 yyyyMMdd，失败当天不重试。 */
+    val wallpaperAttemptDate: String = "",
+    /** 当前必应壁纸日期 yyyyMMdd（缓存文件名据此）。 */
+    val wallpaperDate: String = "",
+    /** 手动换一张的必应 idx（0=今天，往前翻轮换）。 */
+    val wallpaperManualIdx: Int = 0,
 )
 
 /** 主页快捷方式（v0.3.0 起可编辑持久化）。 */
