@@ -96,6 +96,9 @@ object CoreController : PlatformInterface, CommandServerHandler {
         vpnService?.updateNotification(text)
     }
 
+    /** VpnService 是否已注册就绪（系统代理启动时序判定用）。 */
+    fun isVpnServiceReady(): Boolean = vpnService != null
+
     /**
      * 按双开关组合启动/重建内核。browser/system 为 null 表示该侧关闭；
      * 两侧都 null 等同 stop。返回浏览器侧 SOCKS 端口（浏览器关时 -1）。
@@ -110,14 +113,15 @@ object CoreController : PlatformInterface, CommandServerHandler {
         fixedPort: Int = -1,
     ): Int {
         appContext = context.applicationContext
-        stopLocked()
-        if (browser == null && system == null) return -1
+        if (browser == null && system == null) {
+            stopLocked()
+            return -1
+        }
         if (system != null && vpnService == null) {
             error("系统代理服务未就绪")
         }
 
         val logFile = File(context.getExternalFilesDir(null) ?: context.filesDir, "box.log")
-        runCatching { logFile.delete() }
         val ruleSetDir = File(context.filesDir, "ruleset").apply { mkdirs() }
         for (name in listOf("geosite-cn.srs", "geoip-cn.srs")) {
             runCatching {
@@ -131,6 +135,9 @@ object CoreController : PlatformInterface, CommandServerHandler {
             if (fixedPort > 0) fixedPort else pickFreePort()
         } else -1
         val clashPort = pickFreePort()
+        // v0.2.17：先组装并校验新配置（自动模式/链式校验在此抛错），
+        // 校验不过旧内核原样继续跑，不出现开关开着实际直连；
+        // 本机 mixed 入站带随机账密、Clash API 带 secret。
         val config = ConfigBuilder.buildDual(
             browser = browser,
             system = system,
@@ -138,32 +145,51 @@ object CoreController : PlatformInterface, CommandServerHandler {
             ruleSetDir = ruleSetDir.absolutePath,
             listenPort = if (port > 0) port else 2080,
             clashApiPort = clashPort,
+            proxyUsername = V0217Logic.LocalProxyAuth.username,
+            proxyPassword = V0217Logic.LocalProxyAuth.password,
+            clashSecret = V0217Logic.LocalProxyAuth.clashSecret,
         )
-        val server = CommandServer(this, this)
-        try {
-            server.start()
-            commandServer = server
-            tunActive = system != null
-            server.startOrReloadService(config, OverrideOptions())
-            if (browser != null) verifySocksPort(port)
-        } catch (e: Exception) {
-            runCatching { server.closeService() }
-            runCatching { server.close() }
-            commandServer = null
-            listenPort = -1
-            clashApiPort = -1
-            tunActive = false
-            vpnService?.closeTun()
-            throw e
+        runCatching { logFile.delete() }
+
+        // 配置合法才停旧内核；启动失败有限重试（TUN/端口瞬时冲突），
+        // 仍失败抛错且内核保持停止，调用方 fail-closed 提示。
+        var lastError: Exception? = null
+        for (attempt in 0..V0217Logic.CORE_START_RETRIES) {
+            if (attempt > 0) {
+                Thread.sleep(V0217Logic.coreRetryDelayMs(attempt - 1))
+                if (system != null && vpnService == null) {
+                    error("系统代理服务未就绪")
+                }
+            }
+            stopLocked()
+            val server = CommandServer(this, this)
+            try {
+                server.start()
+                commandServer = server
+                tunActive = system != null
+                server.startOrReloadService(config, OverrideOptions())
+                if (browser != null) verifySocksPort(port)
+                listenPort = port
+                clashApiPort = clashPort
+                Log.i(
+                    TAG,
+                    "core started browser=${browser != null} " +
+                        "system=${system != null} mixedPort=$port",
+                )
+                return port
+            } catch (e: Exception) {
+                lastError = e
+                runCatching { server.closeService() }
+                runCatching { server.close() }
+                commandServer = null
+                listenPort = -1
+                clashApiPort = -1
+                tunActive = false
+                vpnService?.closeTun()
+                Log.w(TAG, "core start attempt $attempt failed: ${e.message}")
+            }
         }
-        listenPort = port
-        clashApiPort = clashPort
-        Log.i(
-            TAG,
-            "core started browser=${browser != null} system=${system != null} " +
-                "mixedPort=$port",
-        )
-        return port
+        throw lastError ?: IllegalStateException("内核启动失败")
     }
 
     /**
@@ -234,12 +260,28 @@ object CoreController : PlatformInterface, CommandServerHandler {
                 Socket().use { socket ->
                     socket.connect(InetSocketAddress("127.0.0.1", port), 500)
                     socket.soTimeout = 1000
-                    // SOCKS5 问候：版本5、1种方法、无认证
-                    socket.getOutputStream().write(byteArrayOf(0x05, 0x01, 0x00))
+                    // SOCKS5 问候带账密认证（v0.2.17 本机端口加锁）：
+                    // 先报 USER-PASS 方法，再发随机账密验证入站真的起来
+                    val out = socket.getOutputStream()
+                    val input = socket.getInputStream()
+                    out.write(byteArrayOf(0x05, 0x01, 0x02))
+                    out.flush()
                     val resp = ByteArray(2)
-                    val read = socket.getInputStream().read(resp)
-                    check(read == 2 && resp[0] == 0x05.toByte() && resp[1] == 0x00.toByte()) {
-                        "SOCKS5 握手异常"
+                    var read = input.read(resp)
+                    check(
+                        read == 2 && resp[0] == 0x05.toByte() &&
+                            resp[1] == 0x02.toByte(),
+                    ) { "SOCKS5 握手异常" }
+                    out.write(
+                        ProxyHttp.socksAuthRequest(
+                            V0217Logic.LocalProxyAuth.username,
+                            V0217Logic.LocalProxyAuth.password,
+                        ),
+                    )
+                    out.flush()
+                    read = input.read(resp)
+                    check(read == 2 && resp[1] == 0x00.toByte()) {
+                        "SOCKS5 本机认证异常"
                     }
                 }
                 return

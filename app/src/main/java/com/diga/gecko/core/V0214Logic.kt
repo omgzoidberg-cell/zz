@@ -13,7 +13,7 @@ import kotlin.math.pow
  * 轰炸，沿用上一张，绝不白屏）；可关（纯白/纯黑主页）、可选
  * 相册图、可手动换一张（取必应前几天的图轮换）。
  *
- * 缓存：网页缓存上限 200MB（Gecko prefs，pref 名已在
+ * 缓存：网页缓存上限 300MB（v0.2.17 由 200MB 上调）（Gecko prefs，pref 名已在
  * GeckoView 162 libxul 中核实存在：browser.cache.disk.capacity /
  * smart_size.enabled / memory.capacity / max_entry_size）；
  * favicon/翻译/壁纸/上传临时/日志/下载残留各有上限与淘汰规则。
@@ -194,8 +194,8 @@ object V0214Logic {
 
     // ------------------------------------------------ 缓存上限
 
-    /** 网页磁盘缓存上限（KB，Gecko pref 单位）：200MB。 */
-    const val WEB_CACHE_CAP_KB = 200 * 1024
+    /** 网页磁盘缓存上限（KB，Gecko pref 单位）：300MB（v0.2.17 上调）。 */
+    const val WEB_CACHE_CAP_KB = 300 * 1024
 
     /** 网页内存缓存上限（KB）：32MB。 */
     const val WEB_MEMORY_CACHE_CAP_KB = 32 * 1024

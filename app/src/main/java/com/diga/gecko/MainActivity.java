@@ -95,6 +95,7 @@ import com.diga.gecko.core.V0213Logic;
 import com.diga.gecko.core.V0214Logic;
 import com.diga.gecko.core.V0215Logic;
 import com.diga.gecko.core.V0216Logic;
+import com.diga.gecko.core.V0217Logic;
 import com.diga.gecko.data.Bookmark;
 import com.diga.gecko.data.BrowserDataLogic;
 import com.diga.gecko.data.BrowserSettings;
@@ -106,6 +107,7 @@ import com.diga.gecko.data.HomeShortcut;
 import com.diga.gecko.data.NodeProfile;
 import com.diga.gecko.data.NodeStore;
 import com.diga.gecko.data.RouteMode;
+import com.diga.gecko.data.SafeFiles;
 import com.diga.gecko.data.SearchEngine;
 import com.diga.gecko.data.TabRecord;
 
@@ -146,8 +148,9 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 火狐版（zz）v0.2.16：GeckoView 引擎 + sing-box 双开关，z 功能搬运版。
- * Gecko prefs 静态指向固定本地 mixed 端口（SOCKS5 远程 DNS），内核常驻：
+ * 火狐版（zz）v0.2.17：GeckoView 引擎 + sing-box 双开关，z 功能搬运版。
+ * Gecko prefs 静态指向固定本地 mixed 端口（HTTP 代理+随机账密认证，
+ * 远程 DNS），内核常驻：
  * 浏览器关=direct、开=浏览器侧节点、只开系统=接管系统侧（fail-closed）。
  * 翻译/广告拦截经内置扩展桥（BridgeExtension），App 自发请求统一走
  * ProxyRoute.Socks(mixedPort)，内核挂了自然失败，绝不直连回退。
@@ -163,10 +166,24 @@ public class MainActivity extends Activity {
     private static final int REQ_CAMERA = 45;
     private static final int REQ_WALLPAPER = 46;
     private static final String HOME = "https://www.google.com/";
-    private static final String VERSION = "0.2.16";
+    private static final String VERSION = "0.2.17";
 
     private ProxyManager proxy;
     private BrowserStore browserStore;
+    // v0.2.17 数据防丢：保存串行队列+合并最新快照，
+    // 不再每存一次起一线程乱序写盘
+    private final java.util.concurrent.ExecutorService saveExecutor =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "browser-save");
+                t.setDaemon(true);
+                return t;
+            });
+    private final java.util.concurrent.atomic.AtomicReference<BrowserState>
+            pendingSaveState =
+            new java.util.concurrent.atomic.AtomicReference<>();
+    private final java.util.concurrent.atomic.AtomicBoolean saveQueued =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private long lastDownloadPersistMs = 0L;
     private GeckoRuntime runtime;
     private BridgeExtension bridge;
     private boolean bridgeReady = false;
@@ -591,7 +608,7 @@ public class MainActivity extends Activity {
         return new DownloadRecord(d.getId(), d.getFileName(), d.getUrl(),
                 d.getTotalBytes(), downloaded, status, d.getCreatedAt(),
                 localUri != null ? localUri : d.getLocalUri(), d.getMimeType(),
-                error, speed);
+                error, speed, d.getEtag(), d.getLastModified());
     }
 
     private BrowserSettings copySettings(Boolean adBlockEnabled, Long adBlockCount,
@@ -667,13 +684,46 @@ public class MainActivity extends Activity {
                 new ArrayList<>(bookmarks), new ArrayList<>(history), settings,
                 records, activeId, new ArrayList<>(downloads),
                 new ArrayList<>(shortcuts), new ArrayList<>(recentlyClosed));
-        new Thread(() -> {
-            try {
-                browserStore.save(state);
-            } catch (Throwable e) {
-                log("[data] 保存失败：" + e.getMessage());
-            }
-        }, "browser-save").start();
+        // 串行队列合并：队列里已有待写时只换最新快照，
+        // 写盘顺序永远与状态顺序一致（v0.2.17）
+        pendingSaveState.set(state);
+        if (saveQueued.compareAndSet(false, true)) {
+            saveExecutor.execute(() -> {
+                try {
+                    BrowserState next;
+                    while ((next = pendingSaveState.getAndSet(null))
+                            != null) {
+                        try {
+                            browserStore.save(next);
+                        } catch (Throwable e) {
+                            log("[data] 保存失败：" + e.getMessage());
+                        }
+                    }
+                } finally {
+                    saveQueued.set(false);
+                    // 收尾竞态：刚置 false 时又有新快照进来则补跑
+                    if (pendingSaveState.get() != null
+                            && saveQueued.compareAndSet(false, true)) {
+                        saveExecutor.execute(() -> {
+                            try {
+                                BrowserState next;
+                                while ((next = pendingSaveState
+                                        .getAndSet(null)) != null) {
+                                    try {
+                                        browserStore.save(next);
+                                    } catch (Throwable e) {
+                                        log("[data] 保存失败："
+                                                + e.getMessage());
+                                    }
+                                }
+                            } finally {
+                                saveQueued.set(false);
+                            }
+                        });
+                    }
+                }
+            });
+        }
     }
 
     private void persistTabs() {
@@ -700,13 +750,14 @@ public class MainActivity extends Activity {
             snapshot = TranslateLogic.INSTANCE.encodeCache(
                     new LinkedHashMap<>(translateCache));
         }
-        new Thread(() -> {
+        saveExecutor.execute(() -> {
             try {
-                Files.write(new File(getFilesDir(), "translate-cache.json").toPath(),
-                        snapshot.getBytes(StandardCharsets.UTF_8));
+                SafeFiles.INSTANCE.writeAtomic(
+                        new File(getFilesDir(), "translate-cache.json"),
+                        snapshot);
             } catch (Throwable ignored) {
             }
-        }, "translate-cache-save").start();
+        });
     }
 
     private void loadAdDomains() {
@@ -910,16 +961,23 @@ public class MainActivity extends Activity {
 
     private File writeGeckoConfig() throws Exception {
         File config = new File(getFilesDir(), "geckoview-config.yaml");
+        // v0.2.17 本机端口加锁：mixed 入站带随机账密。Gecko 库存
+        // SOCKS prefs 无账密字段（libxul 核实），改走 HTTP 代理，
+        // 407 时 onAuthPrompt 自动填账密；failover_direct 关，
+        // 代理失败绝不直连泄漏。主机名经 CONNECT 交内核远程解析。
         String yaml = "prefs:\n"
                 + "  network.proxy.type: 1\n"
-                + "  network.proxy.socks: \"127.0.0.1\"\n"
-                + "  network.proxy.socks_port: " + proxy.getMixedPort() + "\n"
-                + "  network.proxy.socks_version: 5\n"
-                + "  network.proxy.socks_remote_dns: true\n"
+                + "  network.proxy.http: \"127.0.0.1\"\n"
+                + "  network.proxy.http_port: " + proxy.getMixedPort() + "\n"
+                + "  network.proxy.ssl: \"127.0.0.1\"\n"
+                + "  network.proxy.ssl_port: " + proxy.getMixedPort() + "\n"
+                + "  network.proxy.socks: \"\"\n"
+                + "  network.proxy.socks_port: 0\n"
+                + "  network.proxy.failover_direct: false\n"
                 + "  network.proxy.no_proxies_on: \"\"\n"
                 + "  media.peerconnection.enabled: false\n"
                 + "  browser.search.defaultenginename: \"Google\"\n"
-                // v0.2.14 网页缓存上限 200MB（pref 名已在
+                // 网页缓存上限 300MB（v0.2.17 上调；pref 名已在
                 // GeckoView 162 libxul 核实），关 smart_size
                 // 否则 Gecko 按磁盘空间自适应、capacity 不生效
                 + V0214Logic.INSTANCE.geckoCachePrefsYaml();
@@ -1164,6 +1222,65 @@ public class MainActivity extends Activity {
                     b.show();
                 } catch (Throwable e) {
                     log("[prompt] text 对话框失败，dismiss: " + e);
+                    result.complete(prompt.dismiss());
+                }
+                return result;
+            }
+
+            @Override
+            public GeckoResult<PromptResponse> onAuthPrompt(GeckoSession s,
+                    AuthPrompt prompt) {
+                GeckoResult<PromptResponse> result = new GeckoResult<>();
+                String uri = prompt.authOptions != null
+                        ? prompt.authOptions.uri : null;
+                // 本机代理 407：自动填随机账密，不弹窗（v0.2.17）。
+                // 只认精确的 moz-proxy://127.0.0.1:端口，
+                // 站点认证绝不喂代理密码。
+                if (V0217Logic.INSTANCE.isLocalProxyAuthUri(
+                        uri, proxy.getMixedPort())) {
+                    result.complete(prompt.confirm(
+                            V0217Logic.LocalProxyAuth.INSTANCE
+                                    .getUsername(),
+                            V0217Logic.LocalProxyAuth.INSTANCE
+                                    .getPassword()));
+                    return result;
+                }
+                // 站点 HTTP 认证（路由器/面板等）：弹窗输账号密码
+                LinearLayout box = new LinearLayout(MainActivity.this);
+                box.setOrientation(LinearLayout.VERTICAL);
+                box.setPadding(dp(20), dp(8), dp(20), 0);
+                EditText userInput = new EditText(MainActivity.this);
+                themeInput(userInput);
+                userInput.setHint("用户名");
+                if (prompt.authOptions != null
+                        && prompt.authOptions.username != null) {
+                    userInput.setText(prompt.authOptions.username);
+                }
+                box.addView(userInput);
+                EditText passInput = new EditText(MainActivity.this);
+                themeInput(passInput);
+                passInput.setHint("密码");
+                passInput.setInputType(InputType.TYPE_CLASS_TEXT
+                        | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                box.addView(passInput);
+                try {
+                    dialogBuilder()
+                            .setTitle(prompt.title != null
+                                    ? prompt.title : "需要登录")
+                            .setMessage(prompt.message)
+                            .setView(box)
+                            .setPositiveButton("确定", (d, w) ->
+                                    result.complete(prompt.confirm(
+                                            userInput.getText().toString(),
+                                            passInput.getText()
+                                                    .toString())))
+                            .setNegativeButton("取消", (d, w) ->
+                                    result.complete(prompt.dismiss()))
+                            .setOnCancelListener(d ->
+                                    result.complete(prompt.dismiss()))
+                            .show();
+                } catch (Throwable e) {
+                    log("[prompt] auth 对话框失败，dismiss: " + e);
                     result.complete(prompt.dismiss());
                 }
                 return result;
@@ -3702,6 +3819,21 @@ public class MainActivity extends Activity {
 
     /** 继续下载：partial 已有字节数作 Range 起点续传。 */
     private void resumeDownload(DownloadRecord d) {
+        // v0.2.17 状态机守卫：旧线程还没停稳时不双开，等它退出再续
+        if (DownloadManager.INSTANCE.isActive(d.getId())) {
+            toast("正在暂停，请稍候再点继续");
+            handler.postDelayed(() -> {
+                for (DownloadRecord cur : downloads) {
+                    if (cur.getId().equals(d.getId())
+                            && "PAUSED".equals(cur.getStatus())
+                            && !DownloadManager.INSTANCE
+                                    .isActive(d.getId())) {
+                        resumeDownload(cur);
+                    }
+                }
+            }, 700);
+            return;
+        }
         pausedDownloadIds.remove(d.getId());
         cancelledDownloadIds.remove(d.getId());
         long have = DownloadManager.INSTANCE
@@ -3758,8 +3890,8 @@ public class MainActivity extends Activity {
     private void cancelDownload(DownloadRecord d) {
         cancelledDownloadIds.add(d.getId());
         pausedDownloadIds.remove(d.getId());
-        DownloadManager.INSTANCE.partialFile(this, d.getId()).delete();
         DownloadManager.INSTANCE.cancel(d.getId());
+        deletePartialWhenIdle(d.getId());
         InputStream stream = externalDownloadStreams.remove(d.getId());
         if (stream != null) {
             try { stream.close(); } catch (Exception ignored) { }
@@ -3775,8 +3907,8 @@ public class MainActivity extends Activity {
                 || "PAUSED".equals(d.getStatus())) {
             cancelledDownloadIds.add(d.getId());
             pausedDownloadIds.remove(d.getId());
-            DownloadManager.INSTANCE.partialFile(this, d.getId()).delete();
             DownloadManager.INSTANCE.cancel(d.getId());
+            deletePartialWhenIdle(d.getId());
             InputStream stream = externalDownloadStreams.remove(d.getId());
             if (stream != null) {
                 try { stream.close(); } catch (Exception ignored) { }
@@ -3801,6 +3933,15 @@ public class MainActivity extends Activity {
         toast("已删除");
     }
 
+    /** 取消/删除后等下载线程退出再删 partial，防写已删文件竞态。 */
+    private void deletePartialWhenIdle(String id) {
+        if (!DownloadManager.INSTANCE.isActive(id)) {
+            DownloadManager.INSTANCE.partialFile(this, id).delete();
+            return;
+        }
+        handler.postDelayed(() -> deletePartialWhenIdle(id), 500);
+    }
+
     private void openDownloadedFile(DownloadRecord d) {
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW);
@@ -3817,10 +3958,18 @@ public class MainActivity extends Activity {
         if (deletedDownloadIds.contains(record.getId())) return;
         handler.post(() -> {
             if (deletedDownloadIds.contains(record.getId())) return;
+            // v0.2.17：纯进度最多 5 秒落一次盘，状态变化必落，
+            // 不再每 0.3 秒全量写 browser.json
+            boolean persist = V0217Logic.INSTANCE.shouldPersistDownload(
+                    record.getStatus(), System.currentTimeMillis(),
+                    lastDownloadPersistMs);
+            if (persist) {
+                lastDownloadPersistMs = System.currentTimeMillis();
+            }
             for (int i = 0; i < downloads.size(); i++) {
                 if (downloads.get(i).getId().equals(record.getId())) {
                     downloads.set(i, record);
-                    saveBrowserData();
+                    if (persist) saveBrowserData();
                     if ("downloads".equals(currentListKind)
                             && listPage.getVisibility() == View.VISIBLE) {
                         showDownloadsPage();
@@ -3830,6 +3979,7 @@ public class MainActivity extends Activity {
             }
             downloads.add(0, record);
             saveBrowserData();
+            lastDownloadPersistMs = System.currentTimeMillis();
         });
     }
 
@@ -3907,6 +4057,15 @@ public class MainActivity extends Activity {
                     ? proxy.getBrowserEnabled() : proxy.getSystemEnabled();
             sw.setChecked(enabled);
             sw.setOnCheckedChangeListener((b, checked) -> {
+                // v0.2.17：自动模式没选齐时开开关直接提示阻止
+                if (checked) {
+                    String error = proxy.autoModeError(side);
+                    if (error != null) {
+                        toast(error);
+                        showProxyPage();
+                        return;
+                    }
+                }
                 if (side == ProxySide.BROWSER) {
                     proxy.setBrowserEnabled(checked);
                     applyCoreThen(null);
@@ -3982,6 +4141,21 @@ public class MainActivity extends Activity {
             lp.setMargins(dp(4), 0, dp(4), 0);
             b.setLayoutParams(lp);
             b.setOnClickListener(v -> {
+                // v0.2.17：自动模式没选齐/选重阻止切换并提示，
+                // 不悄悄变全局；先在国内/国外选好再点自动
+                if (m == RouteMode.AUTO) {
+                    NodeStore.State st = proxy.getState();
+                    String domId = side == ProxySide.BROWSER
+                            ? st.getDomesticId() : st.getSystemDomesticId();
+                    String forId = side == ProxySide.BROWSER
+                            ? st.getForeignId() : st.getSystemForeignId();
+                    String error = V0217Logic.INSTANCE.autoModeError(
+                            proxy.nodeById(domId), proxy.nodeById(forId));
+                    if (error != null) {
+                        toast(error);
+                        return;
+                    }
+                }
                 proxy.setMode(side, m);
                 applyCoreThen(null);
                 showProxyPage();
@@ -4477,7 +4651,7 @@ public class MainActivity extends Activity {
                 showSettingsPage();
             });
         }
-        viaRow("缓存占用", "网页缓存上限 200MB，超限自动清最旧",
+        viaRow("缓存占用", "网页缓存上限 300MB，超限自动清最旧",
                 cacheSizeLabel, v -> confirmClearCache());
         viaRow("清除浏览数据", "历史 / Cookie / 缓存", null,
                 v -> confirmClearData());
@@ -4974,8 +5148,18 @@ public class MainActivity extends Activity {
                 }
             }
         }
+        String etag = response.headers != null
+                ? response.headers.get("etag") : null;
+        String lastModified = response.headers != null
+                ? response.headers.get("last-modified") : null;
+        String encoding = response.headers != null
+                ? response.headers.get("content-encoding") : null;
+        // gzip 时 content-length 是压缩长，与解码后字节对不上，不校验总长
+        long expectedTotal = encoding != null
+                && encoding.toLowerCase().contains("gzip") ? -1 : total;
         DownloadRecord record = new DownloadRecord(id, fileName, url, total, 0,
-                "RUNNING", System.currentTimeMillis(), null, contentType, null, 0);
+                "RUNNING", System.currentTimeMillis(), null, contentType, null,
+                0, etag, lastModified);
         upsertDownload(record);
         toast("开始下载 " + fileName);
         if (response.body != null) externalDownloadStreams.put(id, response.body);
@@ -4986,7 +5170,7 @@ public class MainActivity extends Activity {
             SpeedTrackerWrap tracker = new SpeedTrackerWrap();
             try {
                 String uri = saveStreamToDownloads(id, response.body, fileName,
-                        contentType, (downloaded) -> {
+                        contentType, expectedTotal, (downloaded) -> {
                             long speed = tracker.update(downloaded);
                             upsertDownload(copyDownload(record, "RUNNING",
                                     downloaded, null, null, speed));
@@ -4996,11 +5180,20 @@ public class MainActivity extends Activity {
                         });
                 upsertDownload(new DownloadRecord(id, fileName, url,
                         record.getTotalBytes(), tracker.downloaded, "DONE",
-                        record.getCreatedAt(), uri, contentType, null, 0));
+                        record.getCreatedAt(), uri, contentType, null, 0,
+                        record.getEtag(), record.getLastModified()));
                 DownloadNotifier.INSTANCE.finished(this, id, fileName, true);
                 handler.post(() -> toast("下载完成 " + fileName));
             } catch (Throwable e) {
-                if (pausedDownloadIds.contains(id)) {
+                if (e instanceof DownloadManager.IncompleteException) {
+                    // 断流不完整：转已暂停保留 partial，点继续续传
+                    log("[download] 不完整 " + hostOf(url));
+                    upsertDownload(copyDownload(record, "PAUSED",
+                            tracker.downloaded, null, e.getMessage(), 0));
+                    DownloadNotifier.INSTANCE.paused(this, id, fileName,
+                            tracker.downloaded, record.getTotalBytes());
+                    handler.post(() -> toast("下载不完整，已暂停可继续"));
+                } else if (pausedDownloadIds.contains(id)) {
                     log("[download] 已暂停 " + hostOf(url));
                     upsertDownload(copyDownload(record, "PAUSED",
                             tracker.downloaded, null, null, 0));
@@ -5047,7 +5240,8 @@ public class MainActivity extends Activity {
      * 抛异常由调用方归类 PAUSED，partial 不删。
      */
     private String saveStreamToDownloads(String id, InputStream input,
-            String fileName, String mime, ProgressSink sink) throws Exception {
+            String fileName, String mime, long expectedTotal,
+            ProgressSink sink) throws Exception {
         File partial = DownloadManager.INSTANCE.partialFile(this, id);
         long downloaded = 0;
         long lastReport = 0;
@@ -5072,6 +5266,13 @@ public class MainActivity extends Activity {
             out.flush();
         }
         sink.onProgress(downloaded);
+        // v0.2.17 完整性：长度不符不移入 Download、不标完成
+        String incomplete = V0217Logic.INSTANCE
+                .incompleteError(downloaded, expectedTotal);
+        if (incomplete != null) {
+            throw new DownloadManager.IncompleteException(
+                    downloaded, expectedTotal, incomplete);
+        }
         String finalName = fileName;
         return DownloadManager.INSTANCE.movePartialToDownloads(
                 this, partial, finalName, mime);
@@ -5096,6 +5297,8 @@ public class MainActivity extends Activity {
      */
     private void runHttpDownload(DownloadRecord record, long resumeFrom,
             String referer) {
+        // 同步清标志，防暂停竞态被线程启动吞掉（v0.2.17）
+        DownloadManager.INSTANCE.clearFlags(record.getId());
         String id = record.getId();
         String url = record.getUrl();
         String mime = record.getMimeType();
@@ -5103,6 +5306,9 @@ public class MainActivity extends Activity {
             SpeedTrackerWrap tracker = new SpeedTrackerWrap();
             tracker.downloaded = resumeFrom;
             try {
+                // 版本标识随进度一起持久化，暂停后继续可校验源文件
+                final String[] validators = new String[]{
+                        record.getEtag(), record.getLastModified()};
                 DownloadManager.Result result =
                         DownloadManager.INSTANCE.download(
                         this, id, url, proxy.appRoute(),
@@ -5110,9 +5316,16 @@ public class MainActivity extends Activity {
                                 .fromName(settings.getUserAgentPreset())
                                 .getFixedUa(),
                         null, referer, mime, resumeFrom,
+                        record.getEtag(), record.getLastModified(),
+                        record.getTotalBytes(),
                         notice -> {
                             log("[download] " + notice + " " + hostOf(url));
                             handler.post(() -> toast(notice));
+                            return kotlin.Unit.INSTANCE;
+                        },
+                        (etag, lastModified) -> {
+                            validators[0] = etag;
+                            validators[1] = lastModified;
                             return kotlin.Unit.INSTANCE;
                         },
                         (downloaded, total, name) -> {
@@ -5120,7 +5333,7 @@ public class MainActivity extends Activity {
                             upsertDownload(new DownloadRecord(id, name, url,
                                     total, downloaded, "RUNNING",
                                     record.getCreatedAt(), null, mime, null,
-                                    speed));
+                                    speed, validators[0], validators[1]));
                             DownloadNotifier.INSTANCE.progress(this, id, name,
                                     downloaded, total, speed);
                             return kotlin.Unit.INSTANCE;
@@ -5128,10 +5341,20 @@ public class MainActivity extends Activity {
                 upsertDownload(new DownloadRecord(id, result.getFileName(), url,
                         result.getTotalBytes(), result.getTotalBytes(), "DONE",
                         record.getCreatedAt(), result.getLocalUri(),
-                        result.getMimeType(), null, 0));
+                        result.getMimeType(), null, 0,
+                        result.getEtag(), result.getLastModified()));
                 DownloadNotifier.INSTANCE.finished(this, id,
                         result.getFileName(), true);
                 handler.post(() -> toast("下载完成 " + result.getFileName()));
+            } catch (DownloadManager.IncompleteException e) {
+                // 断流不完整：转已暂停保留 partial，点继续续传
+                log("[download] 不完整 " + hostOf(url));
+                upsertDownload(copyDownload(record, "PAUSED",
+                        e.getDownloadedBytes(), null, e.getMessage(), 0));
+                DownloadNotifier.INSTANCE.paused(this, id,
+                        record.getFileName(), e.getDownloadedBytes(),
+                        record.getTotalBytes());
+                handler.post(() -> toast("下载不完整，已暂停可继续"));
             } catch (DownloadManager.PausedException e) {
                 log("[download] 已暂停 " + hostOf(url));
                 upsertDownload(copyDownload(record, "PAUSED",
@@ -5560,7 +5783,8 @@ public class MainActivity extends Activity {
     private void enableSystem() {
         proxy.setSystemEnabled(true);
         startVpnService();
-        handler.postDelayed(() -> applyCoreThen(null), 600);
+        // v0.2.17：不等猜时间，applyCore 内等 VpnService 真就绪
+        applyCoreThen(null);
         updateFabs();
     }
 

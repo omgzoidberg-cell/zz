@@ -148,13 +148,13 @@ class V0214LogicTest {
     fun geckoCachePrefs() {
         val yaml = V0214Logic.geckoCachePrefsYaml()
         // pref 名已在 GeckoView 162 libxul 核实存在
-        assertTrue(yaml.contains("browser.cache.disk.capacity: 204800"))
+        assertTrue(yaml.contains("browser.cache.disk.capacity: 307200"))
         assertTrue(
             yaml.contains("browser.cache.disk.smart_size.enabled: false"),
         )
         assertTrue(yaml.contains("browser.cache.memory.capacity: 32768"))
         assertTrue(yaml.contains("browser.cache.disk.max_entry_size:"))
-        assertEquals(200 * 1024, V0214Logic.WEB_CACHE_CAP_KB)
+        assertEquals(300 * 1024, V0214Logic.WEB_CACHE_CAP_KB)
         // 主界面确实把 prefs 写进 Gecko 配置
         assertTrue(mainSrc().contains("geckoCachePrefsYaml()"))
     }
@@ -331,6 +331,6 @@ class V0214LogicTest {
         assertTrue(src.contains("cleanOrphanPartials()"))
         assertTrue(src.contains("shouldCleanPartial"))
         // 版本号
-        assertTrue(src.contains("\"0.2.16\""))
+        assertTrue(src.contains("\"0.2.17\""))
     }
 }

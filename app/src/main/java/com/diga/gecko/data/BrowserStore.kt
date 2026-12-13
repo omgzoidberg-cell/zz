@@ -19,9 +19,10 @@ class BrowserStore(private val file: File) {
 
     @Synchronized
     fun load(): BrowserState {
-        if (!file.exists()) return BrowserState()
+        // v0.2.17：主文件损坏自动回退 .bak 恢复，不返回空数据被覆盖
+        val text = SafeFiles.readWithBackup(file) ?: return BrowserState()
         return runCatching {
-            val root = JSONObject(file.readText())
+            val root = JSONObject(text)
             // 标签：把 root 里的 tabs/activeTabId 还原成 serializeTabs 的 JSON 再 parseTabs
             val tabsJson = JSONObject().apply {
                 put("tabs", root.optJSONArray("tabs") ?: JSONArray())
@@ -147,6 +148,11 @@ class BrowserStore(private val file: File) {
                                 put("localUri", d.localUri ?: JSONObject.NULL)
                                 put("mimeType", d.mimeType ?: JSONObject.NULL)
                                 put("error", d.error ?: JSONObject.NULL)
+                                put("etag", d.etag ?: JSONObject.NULL)
+                                put(
+                                    "lastModified",
+                                    d.lastModified ?: JSONObject.NULL,
+                                )
                             },
                         )
                     }
@@ -184,18 +190,8 @@ class BrowserStore(private val file: File) {
                 },
             )
         }
-        // 先写临时文件再改名，避免写一半进程被杀导致数据损坏
-        file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, file.name + ".tmp")
-        tmp.writeText(root.toString())
-        if (!tmp.renameTo(file)) {
-            // 个别文件系统 rename 不能覆盖已存在文件：删旧文件再改名，仍失败则直接写
-            file.delete()
-            if (!tmp.renameTo(file)) {
-                file.writeText(root.toString())
-                tmp.delete()
-            }
-        }
+        // v0.2.17：原子写 + fsync + 上一份备份（SafeFiles）
+        SafeFiles.writeAtomic(file, root.toString())
     }
 
     private fun parseBookmarks(arr: JSONArray?): List<Bookmark> {
@@ -347,6 +343,9 @@ class BrowserStore(private val file: File) {
                         localUri = obj.optString("localUri").takeIf { it.isNotBlank() },
                         mimeType = obj.optString("mimeType").takeIf { it.isNotBlank() },
                         error = obj.optString("error").takeIf { it.isNotBlank() },
+                        etag = obj.optString("etag").takeIf { it.isNotBlank() },
+                        lastModified = obj.optString("lastModified")
+                            .takeIf { it.isNotBlank() },
                     ),
                 )
                 if (size >= DOWNLOADS_CAP) break

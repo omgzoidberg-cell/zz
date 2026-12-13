@@ -53,10 +53,17 @@ object ConfigBuilder {
                 )
                 require(error == null) { error ?: "链式代理配置无效" }
             }
+            // v0.2.17：自动模式没选齐/选重直接抛错阻止连接，
+            // 不再悄悄退化成全局走一个节点（fail closed）
+            if (!direct && config.routeMode == RouteMode.AUTO) {
+                val error = V0217Logic.autoModeError(
+                    config.domesticNode, config.foreignNode,
+                )
+                require(error == null) { error ?: "自动模式配置无效" }
+            }
         }
         val auto: Boolean = !direct && config.routeMode == RouteMode.AUTO &&
-            ruleSetDir != null &&
-            config.domesticNode != null && config.foreignNode != null
+            ruleSetDir != null
         val split: Boolean = !direct &&
             (config.routeMode == RouteMode.SPLIT || auto) && ruleSetDir != null
         // 链式/自动的主出站都是国外节点（落地）；链式时它经国内节点 detour
@@ -74,6 +81,9 @@ object ConfigBuilder {
         foreignNode: NodeProfile? = null,
         listenPort: Int = 2080,
         clashApiPort: Int? = null,
+        proxyUsername: String? = null,
+        proxyPassword: String? = null,
+        clashSecret: String? = null,
     ): String = buildDual(
         browser = SideConfig(node, routeMode, domesticNode, foreignNode),
         system = null,
@@ -81,6 +91,9 @@ object ConfigBuilder {
         ruleSetDir = ruleSetDir,
         listenPort = listenPort,
         clashApiPort = clashApiPort,
+        proxyUsername = proxyUsername,
+        proxyPassword = proxyPassword,
+        clashSecret = clashSecret,
     )
 
     /**
@@ -94,6 +107,9 @@ object ConfigBuilder {
         ruleSetDir: String? = null,
         listenPort: Int = 2080,
         clashApiPort: Int? = null,
+        proxyUsername: String? = null,
+        proxyPassword: String? = null,
+        clashSecret: String? = null,
     ): String {
         require(browser != null || system != null) { "两侧都关闭时不应生成配置" }
         val sides = listOfNotNull(
@@ -179,11 +195,24 @@ object ConfigBuilder {
                         ProxySide.BROWSER -> put(JSONObject().apply {
                             put("type", "mixed")
                             put("tag", side.inboundTag)
-                            // 只绑回环 + 随机高端口：本机其他 App 猜不到端口就蹭不了代理。
-                            // 不加账号密码：Chromium ProxyController 对
-                            // socks5://user:pass@ 的支持不确定，加了可能让代理直接失效。
+                            // 只绑回环 + 固定随机高端口 + 账密认证
+                            // （v0.2.17 本机端口加锁）：本机其他 App
+                            // 扫到端口没有账密也蹭不了代理。Gecko 走
+                            // HTTP 代理 407 自动填账密（库存 SOCKS
+                            // prefs 无账密字段），App 自发请求走
+                            // SOCKS5 用户名/密码认证。
                             put("listen", "127.0.0.1")
                             put("listen_port", listenPort)
+                            if (!proxyUsername.isNullOrBlank() &&
+                                !proxyPassword.isNullOrBlank()
+                            ) {
+                                put("users", JSONArray().apply {
+                                    put(JSONObject().apply {
+                                        put("username", proxyUsername)
+                                        put("password", proxyPassword)
+                                    })
+                                })
+                            }
                         })
                         ProxySide.SYSTEM -> put(JSONObject().apply {
                             // 同 DigaBox 已验证参数：gvisor、纯 IPv4（只给 IPv4 地址）、
@@ -341,10 +370,14 @@ object ConfigBuilder {
                 put("cache_file", JSONObject().apply {
                     put("enabled", true)
                 })
-                // clash_api 端口随机只绑回环，避免与 DigaBox 固定端口冲突
+                // clash_api 端口随机只绑回环 + secret 认证
+                // （v0.2.17：无 secret 时本机其他 App 能看连接列表）
                 if (clashApiPort != null) {
                     put("clash_api", JSONObject().apply {
                         put("external_controller", "127.0.0.1:$clashApiPort")
+                        if (!clashSecret.isNullOrBlank()) {
+                            put("secret", clashSecret)
+                        }
                     })
                 }
             })

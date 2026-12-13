@@ -105,10 +105,67 @@ class BoxVpnService : VpnService() {
         CoreController.unregisterVpnService(this)
         ServiceState.setSystemStatus(ConnectionStatus.STOPPED)
         ServiceState.setSystemError("系统代理已被其他 VPN 顶掉")
-        if (ServiceState.status.value != ConnectionStatus.STARTED &&
-            ServiceState.status.value != ConnectionStatus.STARTING
-        ) {
-            thread(name = "vpn-revoke-stop") { CoreController.stop() }
+        // v0.2.17：后台被顶掉也立即处理不等回前台——通知用户，
+        // 浏览器侧开着就服务内重建仅浏览器配置（去掉死 TUN 入站），
+        // 没开就停内核。其他 App 在新 VPN 下走对方/直连无法代管，
+        // 明确提示不假装系统代理还开着。
+        runCatching {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID, "系统代理状态",
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ),
+            )
+            manager.notify(
+                NOTIFICATION_ID + 1,
+                NotificationCompat.Builder(this, CHANNEL_ID)
+                    .setContentTitle("zz")
+                    .setContentText("系统代理已被其他 VPN 顶掉，其他 App 不再走 zz 节点")
+                    .setSmallIcon(android.R.drawable.stat_sys_warning)
+                    .setAutoCancel(true)
+                    .build(),
+            )
+        }
+        thread(name = "vpn-revoke-rebuild") {
+            runCatching {
+                if (ServiceState.browserEnabled) {
+                    val state = NodeStore(this).load()
+                    val nodes = state.nodes
+                    val node = nodes.firstOrNull {
+                        it.id == state.selectedId
+                    } ?: nodes.firstOrNull()
+                    if (node != null) {
+                        CoreController.start(
+                            this,
+                            browser = ConfigBuilder.SideConfig(
+                                node = node,
+                                routeMode = state.routeMode,
+                                domesticNode = nodes.firstOrNull {
+                                    it.id == state.domesticId
+                                },
+                                foreignNode = nodes.firstOrNull {
+                                    it.id == state.foreignId
+                                },
+                                chainEnabled = state.browserChainEnabled,
+                            ),
+                            system = null,
+                            fixedPort = getSharedPreferences(
+                                "gecko", MODE_PRIVATE,
+                            ).getInt("mixedPort", -1),
+                        )
+                        ServiceState.setStatus(ConnectionStatus.STARTED)
+                    } else {
+                        CoreController.stop()
+                    }
+                } else {
+                    CoreController.stop()
+                }
+            }.onFailure { e ->
+                Log.e(TAG, "revoke rebuild failed", e)
+                ServiceState.setStatus(ConnectionStatus.STOPPED)
+                ServiceState.setError("系统代理被顶掉后重建失败：${e.message}")
+            }
         }
         ServiceState.notifyRevoked()
         super.onRevoke()

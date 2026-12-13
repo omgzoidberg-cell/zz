@@ -33,6 +33,16 @@ object ServiceState {
     private val _revokeCounter = MutableStateFlow(0)
     val revokeCounter: StateFlow<Int> = _revokeCounter
 
+    /** 浏览器开关镜像（ProxyManager 同步）：VPN 被顶掉时服务内
+     *  据此决定重建仅浏览器配置还是停内核，不等 UI 回前台。 */
+    @Volatile
+    var browserEnabled: Boolean = false
+        private set
+
+    fun setBrowserEnabled(enabled: Boolean) {
+        browserEnabled = enabled
+    }
+
     fun setStatus(status: ConnectionStatus) {
         _status.value = status
     }

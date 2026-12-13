@@ -22,6 +22,11 @@ class ProxyManager(private val context: Context) {
     var state: NodeStore.State = store.load()
         private set
     var browserEnabled: Boolean = false
+        set(value) {
+            field = value
+            // 镜像到 ServiceState：VPN 被顶掉时服务内据此重建浏览器侧
+            ServiceState.setBrowserEnabled(value)
+        }
     val systemEnabled: Boolean get() = state.systemEnabled
 
     /** 固定 mixed 端口：首次随机生成后持久化，Gecko 配置文件引用它。 */
@@ -38,6 +43,11 @@ class ProxyManager(private val context: Context) {
     @Volatile
     var applying: Boolean = false
         private set
+
+    // v0.2.17 切换排队：进行中再来的 apply 不丢弃，合并重跑最新意图
+    private val applyCoalescer = V0217Logic.ApplyCoalescer()
+    private val pendingApplyCallbacks =
+        mutableListOf<(String?) -> Unit>()
 
     fun save() {
         store.save(state)
@@ -174,7 +184,24 @@ class ProxyManager(private val context: Context) {
      * 直连出去；内核挂了端口无人监听，请求直接失败，绝不绕过内核直连
      * （fail-closed，同 Gecko prefs 的语义）。
      */
-    fun appRoute(): ProxyRoute = ProxyRoute.Socks(mixedPort)
+    fun appRoute(): ProxyRoute = ProxyRoute.Socks(
+        mixedPort,
+        V0217Logic.LocalProxyAuth.username,
+        V0217Logic.LocalProxyAuth.password,
+    )
+
+    /** 该侧自动模式校验错误（UI 点自动/开开关前提示用），null 可开。 */
+    fun autoModeError(side: ProxySide): String? {
+        val sel = if (side == ProxySide.BROWSER) {
+            state.browserSelection
+        } else {
+            state.systemSelection
+        }
+        if (sel.routeMode != RouteMode.AUTO) return null
+        return V0217Logic.autoModeError(
+            nodeById(sel.domesticId), nodeById(sel.foreignId),
+        )
+    }
 
     /**
      * 订阅开关（照搬 z 语义）：关时订阅节点保留、照常可选，只停 24h
@@ -409,6 +436,13 @@ class ProxyManager(private val context: Context) {
             conn.connectTimeout = 6000
             conn.readTimeout = 6000
             conn.requestMethod = "GET"
+            // v0.2.17 Clash API secret 认证
+            conn.setRequestProperty(
+                "Authorization",
+                V0217Logic.clashAuthHeader(
+                    V0217Logic.LocalProxyAuth.clashSecret,
+                ),
+            )
             try {
                 if (conn.responseCode != 200) return@runCatching null
                 val body = conn.inputStream.bufferedReader().readText()
@@ -462,73 +496,129 @@ class ProxyManager(private val context: Context) {
     }
 
     /**
-     * 按当前双开关重建内核（IO 线程，回调回主线程由调用方处理）。
-     * 返回 null 成功，否则错误信息。系统侧开但 VPN 服务未注册时报错，
-     * 调用方应先走 VPN 授权并启动 BoxVpnService。
+     * 按当前双开关重建内核（IO 线程，回调不在主线程）。
+     * v0.2.17 切换排队：切换进行中再点开关/切节点/订阅更新
+     * 撞上时不丢弃，合并成一轮按最新意图重跑，所有回调拿到
+     * 最终结果，界面与实际配置最终一致。
+     * 系统侧开时等 VpnService 真注册就绪再启动（不再靠 UI 猜
+     * 0.6 秒），超时明确报错；自动模式/链式校验在停旧内核前
+     * 完成（CoreController 先组配置后停旧核）。
+     * 返回 null 成功，否则错误信息。
      */
     fun applyCore(onDone: (String?) -> Unit) {
-        if (applying) {
-            onDone("正在切换，请稍候")
+        synchronized(pendingApplyCallbacks) {
+            pendingApplyCallbacks += onDone
+        }
+        if (!applyCoalescer.request()) {
+            // 已有切换在跑：意图已排队，当前轮结束会重跑最新状态
             return
         }
         applying = true
         thread(name = "core-apply") {
-            val error = runCatching {
-                val effective = DualProxyLogic.effectiveBrowserSide(
-                    browserEnabled, systemEnabled,
-                )
-                val browserConfig = when (effective) {
-                    null -> ConfigBuilder.SideConfig(direct = true)
-                    ProxySide.BROWSER -> sideConfig(ProxySide.BROWSER)
-                        ?: error("还没有节点，先导入节点")
-                    ProxySide.SYSTEM -> sideConfig(ProxySide.SYSTEM)
-                        ?: error("还没有节点，先导入节点")
-                }
-                val systemConfig = if (systemEnabled) {
-                    sideConfig(ProxySide.SYSTEM) ?: error("还没有节点，先导入节点")
-                } else {
-                    null
-                }
-                ServiceState.setStatus(
-                    if (browserEnabled) {
-                        ConnectionStatus.STARTING
-                    } else {
-                        ConnectionStatus.STOPPED
-                    },
-                )
-                if (systemEnabled) {
-                    ServiceState.setSystemStatus(ConnectionStatus.STARTING)
-                }
-                CoreController.start(
-                    context, browserConfig, systemConfig, fixedPort = mixedPort,
-                )
-                ServiceState.setStatus(
-                    if (browserEnabled) {
-                        ConnectionStatus.STARTED
-                    } else {
-                        ConnectionStatus.STOPPED
-                    },
-                )
-                ServiceState.setSystemStatus(
-                    if (systemEnabled) {
-                        ConnectionStatus.STARTED
-                    } else {
-                        ConnectionStatus.STOPPED
-                    },
-                )
-                CoreController.updateVpnNotification(
-                    if (systemEnabled) "系统代理 · 已连接" else "系统代理",
-                )
-            }.exceptionOrNull()?.let { e ->
-                ServiceState.setError(e.message)
-                if (browserEnabled) ServiceState.setStatus(ConnectionStatus.STOPPED)
-                if (systemEnabled) {
-                    ServiceState.setSystemStatus(ConnectionStatus.STOPPED)
-                }
-                e.message ?: e.javaClass.simpleName
+            var error: String? = null
+            while (true) {
+                error = runCatching { doApplyCore() }
+                    .exceptionOrNull()?.let { e ->
+                        ServiceState.setError(e.message)
+                        if (browserEnabled) {
+                            ServiceState.setStatus(ConnectionStatus.STOPPED)
+                        }
+                        if (systemEnabled) {
+                            ServiceState.setSystemStatus(
+                                ConnectionStatus.STOPPED,
+                            )
+                        }
+                        e.message ?: e.javaClass.simpleName
+                    }
+                if (!applyCoalescer.finishRound()) break
+                // 防抖：连点开关合并成一轮，不反复重启内核
+                Thread.sleep(V0217Logic.APPLY_DEBOUNCE_MS)
             }
             applying = false
-            onDone(error)
+            val callbacks = synchronized(pendingApplyCallbacks) {
+                val copy = pendingApplyCallbacks.toList()
+                pendingApplyCallbacks.clear()
+                copy
+            }
+            callbacks.forEach { runCatching { it(error) } }
         }
+    }
+
+    /** 单轮内核重建（applyCore 队列线程内调用）。 */
+    private fun doApplyCore() {
+        // 快照最新意图：排队重跑时读到的是用户最后的选择
+        val browserOn: Boolean
+        val systemOn: Boolean
+        synchronized(this) {
+            browserOn = browserEnabled
+            systemOn = systemEnabled
+        }
+        val effective = DualProxyLogic.effectiveBrowserSide(
+            browserOn, systemOn,
+        )
+        val browserConfig = when (effective) {
+            null -> ConfigBuilder.SideConfig(direct = true)
+            ProxySide.BROWSER -> sideConfig(ProxySide.BROWSER)
+                ?: error("还没有节点，先导入节点")
+            ProxySide.SYSTEM -> sideConfig(ProxySide.SYSTEM)
+                ?: error("还没有节点，先导入节点")
+        }
+        val systemConfig = if (systemOn) {
+            sideConfig(ProxySide.SYSTEM) ?: error("还没有节点，先导入节点")
+        } else {
+            null
+        }
+        // 自动模式预校验：没选齐直接报错，旧内核不动、不悄悄变全局
+        for (side in listOf(ProxySide.BROWSER, ProxySide.SYSTEM)) {
+            val sideOn = if (side == ProxySide.BROWSER) {
+                effective == ProxySide.BROWSER
+            } else {
+                systemOn
+            }
+            if (sideOn) {
+                autoModeError(side)?.let { error(it) }
+            }
+        }
+        if (systemOn) {
+            // 等 VpnService 真就绪（注册回调），不再写死猜时间
+            val deadline = System.currentTimeMillis() +
+                V0217Logic.VPN_READY_TIMEOUT_MS
+            while (!CoreController.isVpnServiceReady()) {
+                if (System.currentTimeMillis() > deadline) {
+                    error("系统代理服务启动超时，请重试")
+                }
+                Thread.sleep(V0217Logic.VPN_READY_POLL_MS)
+            }
+        }
+        ServiceState.setStatus(
+            if (browserOn) {
+                ConnectionStatus.STARTING
+            } else {
+                ConnectionStatus.STOPPED
+            },
+        )
+        if (systemOn) {
+            ServiceState.setSystemStatus(ConnectionStatus.STARTING)
+        }
+        CoreController.start(
+            context, browserConfig, systemConfig, fixedPort = mixedPort,
+        )
+        ServiceState.setStatus(
+            if (browserOn) {
+                ConnectionStatus.STARTED
+            } else {
+                ConnectionStatus.STOPPED
+            },
+        )
+        ServiceState.setSystemStatus(
+            if (systemOn) {
+                ConnectionStatus.STARTED
+            } else {
+                ConnectionStatus.STOPPED
+            },
+        )
+        CoreController.updateVpnNotification(
+            if (systemOn) "系统代理 · 已连接" else "系统代理",
+        )
     }
 }

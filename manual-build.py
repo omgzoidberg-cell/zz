@@ -228,8 +228,8 @@ def main():
                 "--java", f"{WORK}/gen",
                 "--min-sdk-version", "26",
                 "--target-sdk-version", "36",
-                "--version-code", "20",
-                "--version-name", "0.2.16",
+                "--version-code", "21",
+                "--version-name", "0.2.17",
                 "--auto-add-overlay"]
     if extra_packages:
         link_cmd += ["--extra-packages", extra_packages]
@@ -245,8 +245,8 @@ public final class BuildConfig {
   public static final boolean DEBUG = true;
   public static final String APPLICATION_ID = "com.diga.gecko";
   public static final String BUILD_TYPE = "debug";
-  public static final int VERSION_CODE = 16;
-  public static final String VERSION_NAME = "0.2.13";
+  public static final int VERSION_CODE = 21;
+  public static final String VERSION_NAME = "0.2.17";
 }
 """)
 

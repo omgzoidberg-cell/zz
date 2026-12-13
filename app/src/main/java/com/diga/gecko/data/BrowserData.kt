@@ -110,7 +110,7 @@ data class TabRecord(
  * 一条下载记录。[status] 取 "RUNNING" / "PAUSED" / "DONE" / "FAILED"。
  * [totalBytes] 为 -1 表示总大小未知；[localUri] 为落盘后的文件 URI 字符串，未完成时为 null。
  */
-data class DownloadRecord(
+data class DownloadRecord @JvmOverloads constructor(
     val id: String,
     val fileName: String,
     val url: String,
@@ -124,6 +124,10 @@ data class DownloadRecord(
     val error: String? = null,
     /** 实时网速（字节/秒，滑动平均，v0.4.3）；仅运行中有效，不持久化。 */
     val speedBytesPerSec: Long = 0,
+    /** v0.2.17 续传版本校验：服务器 ETag / Last-Modified，源文件
+     *  变化时从头下不拼坏文件。老数据无此字段为 null。 */
+    val etag: String? = null,
+    val lastModified: String? = null,
 ) {
     companion object {
         const val STATUS_RUNNING = "RUNNING"

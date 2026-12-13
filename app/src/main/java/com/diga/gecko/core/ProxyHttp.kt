@@ -35,7 +35,14 @@ import javax.net.ssl.SSLSocketFactory
  */
 sealed class ProxyRoute {
     object Direct : ProxyRoute()
-    data class Socks(val port: Int) : ProxyRoute()
+
+    /** 本机 mixed 入站（v0.2.17 起带账密认证，防本机其他 App 蹭代理）。 */
+    data class Socks(
+        val port: Int,
+        val username: String? = null,
+        val password: String? = null,
+    ) : ProxyRoute()
+
     data class Blocked(val reason: String) : ProxyRoute()
 }
 
@@ -314,22 +321,53 @@ object ProxyHttp {
                     InetSocketAddress("127.0.0.1", route.port), timeoutMs,
                 )
                 socket.soTimeout = timeoutMs
-                socks5Handshake(socket, host, port)
+                socks5Handshake(
+                    socket, host, port, route.username, route.password,
+                )
             }
             is ProxyRoute.Blocked -> throw IllegalStateException(route.reason)
         }
     }
 
-    /** SOCKS5 无认证握手 + CONNECT（域名地址类型）。失败抛带原因的 IOException。 */
-    private fun socks5Handshake(socket: Socket, host: String, port: Int) {
+    /**
+     * SOCKS5 握手 + CONNECT（域名地址类型）。带账密时用
+     * 用户名/密码认证（RFC 1929，v0.2.17 本机端口加锁）；
+     * 无账密时 NO AUTH（兼容旧调用）。失败抛带原因的 IOException。
+     */
+    private fun socks5Handshake(
+        socket: Socket,
+        host: String,
+        port: Int,
+        username: String? = null,
+        password: String? = null,
+    ) {
         val out = socket.getOutputStream()
         val input = socket.getInputStream()
-        // 握手：VER=5, 1 种方法, NO AUTH
-        out.write(byteArrayOf(0x05, 0x01, 0x00))
+        val withAuth = !username.isNullOrBlank() && !password.isNullOrBlank()
+        // 握手：VER=5, 方法数, NO AUTH(0x00) / USER-PASS(0x02)
+        out.write(
+            if (withAuth) byteArrayOf(0x05, 0x02, 0x00, 0x02)
+            else byteArrayOf(0x05, 0x01, 0x00),
+        )
         out.flush()
         val greeting = readExact(input, 2, "SOCKS5 握手")
-        if (greeting[0] != 0x05.toByte() || greeting[1] != 0x00.toByte()) {
+        if (greeting[0] != 0x05.toByte()) {
             throw IOException("SOCKS5 握手被拒绝（method=${greeting[1].toInt() and 0xFF}）")
+        }
+        when (greeting[1].toInt() and 0xFF) {
+            0x00 -> Unit // NO AUTH
+            0x02 -> {
+                check(withAuth) { "SOCKS5 要求账密但未提供" }
+                out.write(socksAuthRequest(username!!, password!!))
+                out.flush()
+                val authResp = readExact(input, 2, "SOCKS5 认证")
+                if (authResp[1] != 0x00.toByte()) {
+                    throw IOException("SOCKS5 本机代理认证失败")
+                }
+            }
+            else -> throw IOException(
+                "SOCKS5 握手被拒绝（method=${greeting[1].toInt() and 0xFF}）",
+            )
         }
         out.write(socksConnectRequest(host, port))
         out.flush()
@@ -365,6 +403,22 @@ object ProxyHttp {
         hostBytes.copyInto(request, 5)
         request[5 + hostBytes.size] = (port ushr 8).toByte()
         request[6 + hostBytes.size] = port.toByte()
+        return request
+    }
+
+    /** SOCKS5 用户名/密码认证请求字节（RFC 1929）。 */
+    fun socksAuthRequest(username: String, password: String): ByteArray {
+        val user = username.toByteArray(Charsets.UTF_8)
+        val pass = password.toByteArray(Charsets.UTF_8)
+        require(user.size in 1..255 && pass.size in 1..255) {
+            "本机代理账密长度异常"
+        }
+        val request = ByteArray(3 + user.size + pass.size)
+        request[0] = 0x01 // 认证子协商版本
+        request[1] = user.size.toByte()
+        user.copyInto(request, 2)
+        request[2 + user.size] = pass.size.toByte()
+        pass.copyInto(request, 3 + user.size)
         return request
     }
 
@@ -492,7 +546,12 @@ object ProxyHttp {
         override fun read(): Int {
             if (remaining <= 0) return -1
             val b = super.read()
-            if (b >= 0) remaining--
+            if (b < 0) {
+                // v0.2.17：Content-Length 未读满就断流 = 截断，
+                // 抛错不让调用方把半截内容当完整
+                throw IOException("连接中断，内容不完整（还差 $remaining 字节）")
+            }
+            remaining--
             return b
         }
 
@@ -500,6 +559,9 @@ object ProxyHttp {
             if (remaining <= 0) return -1
             val toRead = minOf(length.toLong(), remaining).toInt()
             val read = super.read(buffer, offset, toRead)
+            if (read < 0) {
+                throw IOException("连接中断，内容不完整（还差 $remaining 字节）")
+            }
             if (read > 0) remaining -= read
             return read
         }
@@ -516,7 +578,8 @@ object ProxyHttp {
                 readLineRaw()
             }
             started = true
-            val sizeLine = readLineRaw() ?: run { finished = true; return false }
+            val sizeLine = readLineRaw()
+                ?: throw IOException("连接中断，内容不完整（chunked 未结束）")
             val size = sizeLine.substringBefore(';').trim().toLongOrNull(16)
                 ?: throw IOException("chunked 格式异常")
             if (size == 0L) {
@@ -553,7 +616,10 @@ object ProxyHttp {
         override fun read(): Int {
             if (chunkRemaining == 0L && !nextChunk()) return -1
             val b = `in`.read()
-            if (b >= 0) chunkRemaining--
+            if (b < 0) {
+                throw IOException("连接中断，内容不完整（chunked 未读满）")
+            }
+            chunkRemaining--
             return b
         }
 
@@ -561,6 +627,9 @@ object ProxyHttp {
             if (chunkRemaining == 0L && !nextChunk()) return -1
             val toRead = minOf(length.toLong(), chunkRemaining).toInt()
             val read = `in`.read(buffer, offset, toRead)
+            if (read < 0) {
+                throw IOException("连接中断，内容不完整（chunked 未读满）")
+            }
             if (read > 0) chunkRemaining -= read
             return read
         }

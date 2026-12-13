@@ -21,9 +21,9 @@ enum class RouteMode(val label: String) {
     AUTO("自动"),
 }
 
-class NodeStore(context: Context) {
+class NodeStore(private val file: File) {
 
-    private val file = File(context.filesDir, "nodes.json")
+    constructor(context: Context) : this(File(context.filesDir, "nodes.json"))
 
     /** 一条订阅：更新时按 subscriptionId 替换其名下节点，手动节点不受影响。 */
     data class Subscription(
@@ -73,17 +73,16 @@ class NodeStore(context: Context) {
 
     @Synchronized
     fun load(): State {
-        if (!file.exists()) return State()
-        return runCatching { fromJson(JSONObject(file.readText())) }
+        // v0.2.17：主文件损坏自动回退 .bak 恢复节点/订阅，不全丢
+        val text = SafeFiles.readWithBackup(file) ?: return State()
+        return runCatching { fromJson(JSONObject(text)) }
             .getOrDefault(State())
     }
 
     @Synchronized
     fun save(state: State) {
-        // 先写临时文件再改名，避免写一半进程被杀导致数据损坏
-        val tmp = File(file.parentFile, "nodes.json.tmp")
-        tmp.writeText(toJson(state).toString())
-        tmp.renameTo(file)
+        // v0.2.17：原子写 + fsync + 上一份备份（SafeFiles）
+        SafeFiles.writeAtomic(file, toJson(state).toString())
     }
 
     companion object {
