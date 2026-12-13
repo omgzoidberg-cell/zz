@@ -87,7 +87,7 @@ class V0217LogicTest {
             "app/src/main/java/com/diga/gecko/MainActivity.java",
         )
         assertTrue(main.contains("autoModeError"))
-        assertTrue(main.contains("VERSION = \"0.2.19\""))
+        assertTrue(main.contains("VERSION = \"0.2.20\""))
     }
 
     // ------------------------------------------------ 1c 切换排队
@@ -239,10 +239,11 @@ class V0217LogicTest {
         assertTrue(vpn.contains("vpn-revoke-rebuild"))
     }
 
-    // ------------------------------------------------ 4 本机端口加锁
+    // ------------------------------------------------ 4 Clash secret
+    // v0.2.20 去掉本机 mixed 入站账密锁，只保留 Clash secret
 
     @Test
-    fun localProxyAuthConfig() {
+    fun noLocalProxyAuthConfig() {
         val config = JSONObject(
             ConfigBuilder.buildDual(
                 browser = ConfigBuilder.SideConfig(
@@ -252,21 +253,14 @@ class V0217LogicTest {
                 ruleSetDir = "/tmp/ruleset",
                 listenPort = 23456,
                 clashApiPort = 34567,
-                proxyUsername = "user1",
-                proxyPassword = "pass1",
                 clashSecret = "secret1",
             ),
         )
         val inbound = config.getJSONArray("inbounds").getJSONObject(0)
-        val users = inbound.getJSONArray("users").getJSONObject(0)
-        assertEquals("user1", users.getString("username"))
-        assertEquals("pass1", users.getString("password"))
+        assertFalse(inbound.has("users"))
         val clash = config.getJSONObject("experimental")
             .getJSONObject("clash_api")
         assertEquals("secret1", clash.getString("secret"))
-        // 随机账密非空且足够长
-        assertTrue(V0217Logic.LocalProxyAuth.username.length >= 12)
-        assertTrue(V0217Logic.LocalProxyAuth.password.length >= 24)
         assertTrue(V0217Logic.LocalProxyAuth.clashSecret.length >= 24)
         assertEquals(
             "Bearer abc",
@@ -275,46 +269,22 @@ class V0217LogicTest {
     }
 
     @Test
-    fun socksAuthRequestBytes() {
-        val req = ProxyHttp.socksAuthRequest("ab", "cde")
-        assertEquals(1, req[0].toInt())
-        assertEquals(2, req[1].toInt())
-        assertEquals("ab", String(req, 2, 2))
-        assertEquals(3, req[4].toInt())
-        assertEquals("cde", String(req, 5, 3))
-    }
-
-    @Test
-    fun proxyAuthUriMatching() {
-        assertTrue(
-            V0217Logic.isLocalProxyAuthUri(
-                "moz-proxy://127.0.0.1:23456", 23456,
-            ),
-        )
-        assertFalse(
-            V0217Logic.isLocalProxyAuthUri(
-                "moz-proxy://127.0.0.1:9999", 23456,
-            ),
-        )
-        assertFalse(
-            V0217Logic.isLocalProxyAuthUri(
-                "https://example.com/login", 23456,
-            ),
-        )
-        assertFalse(V0217Logic.isLocalProxyAuthUri(null, 23456))
-        // Gecko 改 HTTP 代理 + failover 关 + 认证自动填接线
+    fun geckoSocksNoAuthWiring() {
+        // Gecko 回无认证 SOCKS5 + 远程 DNS + failover 关；
+        // 站点认证弹窗保留，本机代理 407 自动填已去掉
         val main = src(
             "app/src/main/java/com/diga/gecko/MainActivity.java",
         )
-        assertTrue(main.contains("network.proxy.http:"))
+        assertTrue(main.contains("network.proxy.socks:"))
+        assertTrue(main.contains("network.proxy.socks_remote_dns: true"))
         assertTrue(main.contains("network.proxy.failover_direct: false"))
         assertTrue(main.contains("onAuthPrompt"))
-        assertTrue(main.contains("isLocalProxyAuthUri"))
-        // 内部通道带账密 + Clash 带 secret
+        assertFalse(main.contains("isLocalProxyAuthUri"))
+        assertFalse(main.contains("moz-proxy"))
         val pm = src(
             "app/src/main/java/com/diga/gecko/core/ProxyManager.kt",
         )
-        assertTrue(pm.contains("LocalProxyAuth.username"))
+        assertFalse(pm.contains("LocalProxyAuth.username"))
         assertTrue(pm.contains("clashAuthHeader"))
     }
 

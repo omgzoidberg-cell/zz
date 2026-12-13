@@ -352,16 +352,15 @@ class V0211LogicTest {
                 "workspace/diga-gecko/app/src/main/java/com/diga/gecko/" +
                     "MainActivity.java"),
         ).firstOrNull { it.exists() }?.readText() ?: return
-        assertTrue(main.contains("VERSION = \"0.2.19\""))
-        // 底部三列：开关在名字上方、订阅列无延迟、点名字切页
-        assertTrue(main.contains("proxyColumn(\"系统\", \"system\""))
-        assertTrue(main.contains("proxyColumn(\"浏览器\", \"browser\""))
-        assertTrue(main.contains("proxyColumn(\"订阅\", \"subscription\", null)"))
-        assertTrue(main.contains("PROXY_FOOTER_COLUMNS_DP"))
-        assertTrue(main.contains("measureLatency(side)"))
+        assertTrue(main.contains("VERSION = \"0.2.20\""))
+        // v0.2.20 混合式：状态卡总开关+范围三段，底部三列去掉
+        assertTrue(main.contains("buildStatusCard"))
+        assertTrue(main.contains("buildScopeSegments"))
+        assertTrue(!main.contains("proxyColumn("))
+        assertTrue(main.contains("measureLatency()"))
         // 链式行与校验提示接线
         assertTrue(main.contains("\"链式代理\""))
-        assertTrue(main.contains("setChainEnabled(side, checked)"))
+        assertTrue(main.contains("setChainEnabled(activeSide, checked)"))
         assertTrue(main.contains("链式代理已自动关闭"))
     }
 }

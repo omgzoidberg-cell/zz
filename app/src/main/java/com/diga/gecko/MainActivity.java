@@ -69,6 +69,7 @@ import com.diga.gecko.core.DownloadSpeedLogic;
 import com.diga.gecko.core.ProxyHttp;
 import com.diga.gecko.core.ProxyManager;
 import com.diga.gecko.core.ProxyRoute;
+import com.diga.gecko.core.ProxyScope;
 import com.diga.gecko.core.ProxySide;
 import com.diga.gecko.core.QrContent;
 import com.diga.gecko.core.QrContentLogic;
@@ -97,6 +98,7 @@ import com.diga.gecko.core.V0215Logic;
 import com.diga.gecko.core.V0216Logic;
 import com.diga.gecko.core.V0217Logic;
 import com.diga.gecko.core.V0218Logic;
+import com.diga.gecko.core.V0220Logic;
 import com.diga.gecko.core.CoreController;
 import com.diga.gecko.data.Bookmark;
 import com.diga.gecko.data.BrowserDataLogic;
@@ -151,10 +153,10 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 火狐版（zz）v0.2.19：GeckoView 引擎 + sing-box 双开关，z 功能搬运版。
- * Gecko prefs 静态指向固定本地 mixed 端口（HTTP 代理+随机账密认证，
- * 远程 DNS），内核常驻：
- * 浏览器关=direct、开=浏览器侧节点、只开系统=接管系统侧（fail-closed）。
+ * 火狐版（zz）v0.2.20：GeckoView 引擎 + sing-box 单范围代理。
+ * Gecko prefs 静态指向固定本地 mixed 端口（无认证 SOCKS5，
+ * 远程 DNS），内核常驻：关=direct、仅浏览器=浏览器走节点、
+ * 全局系统=TUN 走节点且浏览器被接管（fail-closed）。
  * 翻译/广告拦截经内置扩展桥（BridgeExtension），App 自发请求统一走
  * ProxyRoute.Socks(mixedPort)，内核挂了自然失败，绝不直连回退。
  */
@@ -178,7 +180,7 @@ public class MainActivity extends Activity {
     static final String GITHUB_RELEASES_URL =
             "https://github.com/omgzoidberg-cell/zz/releases";
     private static final String HOME = "https://www.google.com/";
-    private static final String VERSION = "0.2.19";
+    private static final String VERSION = "0.2.20";
 
     private ProxyManager proxy;
     private BrowserStore browserStore;
@@ -308,10 +310,11 @@ public class MainActivity extends Activity {
     private final StringBuilder appLog = new StringBuilder();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private int lastRevoke = 0;
-    private String proxyTab = "browser"; // system / browser / subscription
-    private boolean qrForNodeImport = false; // 代理页扫码导入节点（v0.2.4）
+    private boolean qrForNodeImport = false;
+    // 自动/链式校验失败时强制展开国内/国外双选行让用户先选
+    private boolean proxyAutoRowsForced = false; // 代理页扫码导入节点（v0.2.4）
     private final Set<String> expandedKeys = new HashSet<>();
-    // v0.2.11 分侧延迟：系统/浏览器各一份，双开不同节点不测串
+    // 延迟：v0.2.20 单范围只测当前生效侧，两份状态按侧保留兼容测速路径
     private Long browserLatencyMs = null;
     private boolean browserLatencyBusy = false;
     private Long systemLatencyMs = null;
@@ -1000,18 +1003,19 @@ public class MainActivity extends Activity {
 
     private File writeGeckoConfig() throws Exception {
         File config = new File(getFilesDir(), "geckoview-config.yaml");
-        // v0.2.17 本机端口加锁：mixed 入站带随机账密。Gecko 库存
-        // SOCKS prefs 无账密字段（libxul 核实），改走 HTTP 代理，
-        // 407 时 onAuthPrompt 自动填账密；failover_direct 关，
-        // 代理失败绝不直连泄漏。主机名经 CONNECT 交内核远程解析。
+        // v0.2.20 去掉本机端口账密锁（真机 407 弹窗且连不上网）：
+        // 回到无认证 SOCKS5 入站，socks_remote_dns 主机名交内核
+        // 远程解析；failover_direct 关，代理失败绝不直连泄漏。
         String yaml = "prefs:\n"
                 + "  network.proxy.type: 1\n"
-                + "  network.proxy.http: \"127.0.0.1\"\n"
-                + "  network.proxy.http_port: " + proxy.getMixedPort() + "\n"
-                + "  network.proxy.ssl: \"127.0.0.1\"\n"
-                + "  network.proxy.ssl_port: " + proxy.getMixedPort() + "\n"
-                + "  network.proxy.socks: \"\"\n"
-                + "  network.proxy.socks_port: 0\n"
+                + "  network.proxy.http: \"\"\n"
+                + "  network.proxy.http_port: 0\n"
+                + "  network.proxy.ssl: \"\"\n"
+                + "  network.proxy.ssl_port: 0\n"
+                + "  network.proxy.socks: \"127.0.0.1\"\n"
+                + "  network.proxy.socks_port: " + proxy.getMixedPort() + "\n"
+                + "  network.proxy.socks_version: 5\n"
+                + "  network.proxy.socks_remote_dns: true\n"
                 + "  network.proxy.failover_direct: false\n"
                 + "  network.proxy.no_proxies_on: \"\"\n"
                 + "  media.peerconnection.enabled: false\n"
@@ -1270,21 +1274,8 @@ public class MainActivity extends Activity {
             public GeckoResult<PromptResponse> onAuthPrompt(GeckoSession s,
                     AuthPrompt prompt) {
                 GeckoResult<PromptResponse> result = new GeckoResult<>();
-                String uri = prompt.authOptions != null
-                        ? prompt.authOptions.uri : null;
-                // 本机代理 407：自动填随机账密，不弹窗（v0.2.17）。
-                // 只认精确的 moz-proxy://127.0.0.1:端口，
-                // 站点认证绝不喂代理密码。
-                if (V0217Logic.INSTANCE.isLocalProxyAuthUri(
-                        uri, proxy.getMixedPort())) {
-                    result.complete(prompt.confirm(
-                            V0217Logic.LocalProxyAuth.INSTANCE
-                                    .getUsername(),
-                            V0217Logic.LocalProxyAuth.INSTANCE
-                                    .getPassword()));
-                    return result;
-                }
-                // 站点 HTTP 认证（路由器/面板等）：弹窗输账号密码
+                // 站点 HTTP 认证（路由器/面板等）：弹窗输账号密码。
+                // v0.2.20 本机代理无账密，不会再有代理 407 弹窗
                 LinearLayout box = new LinearLayout(MainActivity.this);
                 box.setOrientation(LinearLayout.VERTICAL);
                 box.setPadding(dp(20), dp(8), dp(20), 0);
@@ -2940,7 +2931,8 @@ public class MainActivity extends Activity {
                         v -> showBookmarksPage()),
                 new LinearLayout.LayoutParams(
                         0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        entryRow.addView(homeEntryCell("⛨", "代理",
+        entryRow.addView(homeEntryCell("⛨",
+                        V0220Logic.INSTANCE.homeProxyStatus(proxy.getScope()),
                         v -> showProxyPage()),
                 new LinearLayout.LayoutParams(
                         0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -3331,6 +3323,7 @@ public class MainActivity extends Activity {
         }
         refreshHome();
         if ("proxy".equals(currentListKind)) showProxyPage();
+                            else if ("subscription".equals(currentListKind)) showSubscriptionPage();
         proxy.measureLatency(side, ms -> {
             handler.post(() -> {
                 if (side == ProxySide.BROWSER) {
@@ -3342,6 +3335,7 @@ public class MainActivity extends Activity {
                 }
                 refreshHome();
                 if ("proxy".equals(currentListKind)) showProxyPage();
+                            else if ("subscription".equals(currentListKind)) showSubscriptionPage();
             });
             return kotlin.Unit.INSTANCE;
         });
@@ -3450,13 +3444,11 @@ public class MainActivity extends Activity {
         attachDrag(translateFab, true, this::toggleTranslate,
                 this::showTranslateMenu);
         attachDrag(vpnFab, false, this::showProxyPage, () -> {
-            // 长按断开两个开关；未连接时长按不做事（不弹提示）
-            if (!proxy.getBrowserEnabled() && !proxy.getSystemEnabled()) {
+            // 长按断开代理（v0.2.20 单范围）；未连接时长按不做事
+            if (proxy.getScope() == ProxyScope.OFF) {
                 return;
             }
-            proxy.setBrowserEnabled(false);
-            if (proxy.getSystemEnabled()) setSystemEnabled(false);
-            else applyCoreThen(null);
+            applyScope(ProxyScope.OFF);
             updateFabs();
             refreshHome();
             toast("代理已断开");
@@ -4275,6 +4267,12 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------ 代理页
 
+    /**
+     * v0.2.20 混合式代理页（小火箭 + v2rayNG 混合，方案三）：
+     * 顶部状态卡单总开关 + 当前节点 + 延迟，范围三段选
+     * （关 / 仅浏览器 / 全局系统），模式一行，链式一行小开关，
+     * 订阅入口行，节点列表占主体。底部三开关与三页切换去掉。
+     */
     private void showProxyPage() {
         openListPage("proxy", "代理");
         listHeader.addView(textButton("+", v ->
@@ -4287,199 +4285,269 @@ public class MainActivity extends Activity {
                                     else startQrScanForNode();
                                 })
                         .show()));
-        if ("subscription".equals(proxyTab)) {
-            buildSubscriptionTab();
-        } else {
-            buildSideTab("system".equals(proxyTab)
-                    ? ProxySide.SYSTEM : ProxySide.BROWSER);
-        }
-        // 底部三列（v0.2.11）：系统/浏览器/订阅每列开关在名字正上方，
-        // 三个开关同时可见可直接开关，点名字切到那一页选节点。
-        // 系统/浏览器开关旁各显示本侧延迟（点数字重测），订阅无延迟。
-        // 页脚固定高度显式布局（v0.2.8 塌陷教训：不靠 wrap 撑高，
-        // 内容区 weight=1 占剩余高度，不被页脚顶出屏幕）。
-        LinearLayout columns = new LinearLayout(this);
-        columns.setOrientation(LinearLayout.HORIZONTAL);
-        columns.setGravity(Gravity.CENTER_VERTICAL);
-        columns.addView(proxyColumn("系统", "system", ProxySide.SYSTEM),
-                new LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        columns.addView(proxyColumn("浏览器", "browser", ProxySide.BROWSER),
-                new LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        columns.addView(proxyColumn("订阅", "subscription", null),
-                new LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        listFooter.addView(grayBar());
-        listFooter.addView(columns, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(V0213Logic.PROXY_FOOTER_COLUMNS_DP)));
-        // v0.2.12：进代理页自动测已开侧延迟（过期/从未测才测，
-        // 本方法被测速回调重建调用时 busy/签名守卫防重复触发）
+        buildStatusCard();
+        buildScopeSegments();
+        buildProxyBody();
+        // 进代理页自动测当前范围延迟（过期/从未测才测）
         maybeAutoMeasureLatency(false);
     }
 
-    /**
-     * 代理页底部一列：上行开关（+本侧延迟，订阅列无），下行名字。
-     * 开关与链式同尺寸红色（themeProxySwitch），名字点按切页，当前页名字
-     * 强调色加粗。side=null 表示订阅列。
-     */
-    private LinearLayout proxyColumn(String title, String key, ProxySide side) {
-        LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setGravity(Gravity.CENTER);
+    /** 状态卡：当前节点 + 范围/模式/状态 + 延迟（点重测）+ 总开关。 */
+    private void buildStatusCard() {
+        NodeStore.State state = proxy.getState();
+        NodeProfile current = proxy.currentNode();
+        ProxyScope scope = proxy.getScope();
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(V0220Logic.STATUS_CARD_PADDING_DP),
+                dp(14), dp(V0220Logic.STATUS_CARD_PADDING_DP), dp(14));
+        themeGradientBg(card, V023Logic.ROLE_FIELD,
+                V0220Logic.STATUS_CARD_CORNER_DP);
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLp.setMargins(dp(12), dp(10), dp(12), dp(4));
+        card.setLayoutParams(cardLp);
+        // 长按状态卡重连内核（底部小字入口也在）
+        card.setOnLongClickListener(v -> {
+            applyCoreThen(null, true);
+            return true;
+        });
 
-        LinearLayout topRow = new LinearLayout(this);
-        topRow.setOrientation(LinearLayout.HORIZONTAL);
-        topRow.setGravity(Gravity.CENTER);
-        Switch sw = new Switch(this);
-        themeProxySwitch(sw);
-        if (side == null) {
-            sw.setChecked(proxy.getState().getSubscriptionEnabled());
-            sw.setOnCheckedChangeListener((b, checked) -> {
-                // 订阅开关关时节点保留可选，只停 24h 自动更新（同 z）
-                proxy.setSubscriptionEnabled(checked);
-                if (checked) maybeAutoUpdateSubscriptions();
-                showProxyPage();
-            });
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView name = new TextView(this);
+        name.setText(current != null ? current.getName() : "还没有节点");
+        name.setTextSize(17);
+        name.setTypeface(Typeface.DEFAULT_BOLD);
+        name.setMaxLines(1);
+        themeText(name, V023Logic.ROLE_FG);
+        texts.addView(name);
+        TextView subtitle = new TextView(this);
+        subtitle.setText(V0220Logic.INSTANCE.statusCardSubtitle(
+                scope, state.getRouteMode(),
+                proxy.chainEnabled(ProxySide.BROWSER),
+                proxyStatusText()));
+        subtitle.setTextSize(13);
+        themeText(subtitle, V023Logic.ROLE_MUTED);
+        texts.addView(subtitle);
+        card.addView(texts, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView latency = new TextView(this);
+        latency.setText(latencyText());
+        latency.setTextSize(14);
+        themeText(latency, V023Logic.ROLE_ACCENT);
+        latency.setPadding(dp(8), dp(8), dp(10), dp(8));
+        latency.setOnClickListener(v -> measureLatency());
+        card.addView(latency);
+
+        Switch master = new Switch(this);
+        themeProxySwitch(master);
+        master.setChecked(scope != ProxyScope.OFF);
+        master.setOnCheckedChangeListener((b, checked) -> {
+            // 总开关：开回到上次范围，关直接关
+            applyScope(checked ? proxy.getLastScope() : ProxyScope.OFF);
+        });
+        card.addView(master);
+        listContent.addView(card);
+    }
+
+    /** 状态卡连接状态字（按当前范围的内核状态）。 */
+    private String proxyStatusText() {
+        ProxyScope scope = proxy.getScope();
+        if (scope == ProxyScope.OFF) return "未连接";
+        ConnectionStatus status = scope == ProxyScope.SYSTEM
+                ? ServiceState.INSTANCE.getSystemStatus().getValue()
+                : ServiceState.INSTANCE.getStatus().getValue();
+        if (status == ConnectionStatus.STARTED) return "已连接";
+        if (status == ConnectionStatus.STARTING) return "连接中";
+        return "未连接";
+    }
+
+    /** 范围三段选：关 / 仅浏览器 / 全局系统，一眼看清当前范围。 */
+    private void buildScopeSegments() {
+        LinearLayout row = segmentedRow();
+        for (ProxyScope scope : ProxyScope.values()) {
+            row.addView(segmentButton(scope.getLabel(),
+                    scope == proxy.getScope(),
+                    v -> applyScope(scope)));
+        }
+        listContent.addView(row);
+    }
+
+    private LinearLayout segmentedRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(dp(V0220Logic.SEGMENT_ROW_PADDING_DP), dp(8),
+                dp(V0220Logic.SEGMENT_ROW_PADDING_DP), dp(4));
+        return row;
+    }
+
+    private TextView segmentButton(String text, boolean selected,
+            View.OnClickListener click) {
+        TextView b = new TextView(this);
+        b.setText(text);
+        b.setTextSize(15);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(0, dp(8), 0, dp(8));
+        themeText(b, selected
+                ? V023Logic.ROLE_WHITE : V023Logic.ROLE_ACCENT);
+        themeGradientBg(b, selected
+                ? V023Logic.ROLE_ACCENT : V023Logic.ROLE_FIELD, 9);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, dp(V0220Logic.SEGMENT_BUTTON_DP), 1f);
+        lp.setMargins(dp(4), 0, dp(4), 0);
+        b.setLayoutParams(lp);
+        b.setOnClickListener(click);
+        return b;
+    }
+
+    /**
+     * 切换范围统一入口：全局系统先走 VPN 授权，离开全局系统
+     * 停 VPN 服务；自动模式没选齐/无节点阻止并提示不切换。
+     */
+    private void applyScope(ProxyScope scope) {
+        if (scope == proxy.getScope()) {
+            if ("proxy".equals(currentListKind)) showProxyPage();
+                            else if ("subscription".equals(currentListKind)) showSubscriptionPage();
+            return;
+        }
+        if (scope != ProxyScope.OFF) {
+            if (proxy.getState().getNodes().isEmpty()) {
+                toast("还没有节点，先导入节点");
+                if ("proxy".equals(currentListKind)) showProxyPage();
+                            else if ("subscription".equals(currentListKind)) showSubscriptionPage();
+                return;
+            }
+            String error = proxy.autoModeError(ProxySide.BROWSER);
+            if (error != null) {
+                toast(error);
+                if ("proxy".equals(currentListKind)) showProxyPage();
+                            else if ("subscription".equals(currentListKind)) showSubscriptionPage();
+                return;
+            }
+        }
+        boolean wasSystem = proxy.getScope() == ProxyScope.SYSTEM;
+        if (scope == ProxyScope.SYSTEM) {
+            // VPN 授权流程：授权成功 enableSystem 里真正切范围
+            Intent prepare = VpnService.prepare(this);
+            if (prepare != null) {
+                startActivityForResult(prepare, REQ_VPN);
+                if ("proxy".equals(currentListKind)) showProxyPage();
+                            else if ("subscription".equals(currentListKind)) showSubscriptionPage();
+                return;
+            }
+            enableSystem();
         } else {
-            boolean enabled = side == ProxySide.BROWSER
-                    ? proxy.getBrowserEnabled() : proxy.getSystemEnabled();
-            sw.setChecked(enabled);
-            sw.setOnCheckedChangeListener((b, checked) -> {
-                // v0.2.17：自动模式没选齐时开开关直接提示阻止
-                if (checked) {
-                    String error = proxy.autoModeError(side);
+            String error = proxy.setScope(scope);
+            if (error != null) {
+                toast(error);
+                if ("proxy".equals(currentListKind)) showProxyPage();
+                            else if ("subscription".equals(currentListKind)) showSubscriptionPage();
+                return;
+            }
+            if (wasSystem) {
+                applyCoreThen(() -> stopVpnService());
+            } else {
+                applyCoreThen(null);
+            }
+        }
+        updateFabs();
+        refreshHome();
+        if ("proxy".equals(currentListKind)) showProxyPage();
+                            else if ("subscription".equals(currentListKind)) showSubscriptionPage();
+    }
+
+    private void buildProxyBody() {
+        NodeStore.State state = proxy.getState();
+        RouteMode mode = state.getRouteMode();
+        String selectedId = state.getSelectedId();
+        String domesticId = state.getDomesticId();
+        String foreignId = state.getForeignId();
+        ProxySide side = V0220Logic.INSTANCE.activeSide(proxy.getScope());
+        if (side == null) side = ProxySide.BROWSER;
+        final ProxySide activeSide = side;
+
+        // 模式一行：分流 / 全局 / 自动
+        LinearLayout modes = segmentedRow();
+        for (RouteMode m : RouteMode.values()) {
+            modes.addView(segmentButton(m.getLabel(), m == mode, v -> {
+                // 自动模式没选齐/选重阻止切换并提示，不悄悄变全局
+                if (m == RouteMode.AUTO) {
+                    NodeStore.State st = proxy.getState();
+                    String error = V0217Logic.INSTANCE.autoModeError(
+                            proxy.nodeById(st.getDomesticId()),
+                            proxy.nodeById(st.getForeignId()));
                     if (error != null) {
                         toast(error);
+                        // 展开国内/国外让用户先选好
+                        proxyAutoRowsForced = true;
+                        expandedKeys.add("国内");
+                        expandedKeys.add("国外");
                         showProxyPage();
                         return;
                     }
                 }
-                if (side == ProxySide.BROWSER) {
-                    proxy.setBrowserEnabled(checked);
-                    applyCoreThen(null);
-                } else {
-                    setSystemEnabled(checked);
-                }
-                updateFabs();
-                refreshHome();
-                handler.postDelayed(this::showProxyPage, 350);
-            });
-        }
-        topRow.addView(sw);
-        if (side != null) {
-            TextView latency = new TextView(this);
-            latency.setText(latencyText(side));
-            latency.setTextSize(12);
-            themeText(latency, V023Logic.ROLE_MUTED);
-            latency.setPadding(dp(8), dp(6), dp(2), dp(6));
-            latency.setOnClickListener(v -> measureLatency(side));
-            topRow.addView(latency);
-        }
-        column.addView(topRow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(V0213Logic.PROXY_SWITCH_ROW_DP)));
-
-        TextView name = new TextView(this);
-        name.setText(title);
-        name.setTextSize(15);
-        name.setGravity(Gravity.CENTER);
-        boolean selected = key.equals(proxyTab);
-        themeText(name, selected
-                ? V023Logic.ROLE_ACCENT : V023Logic.ROLE_MUTED);
-        name.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-        name.setPadding(0, dp(2), 0, dp(4));
-        name.setOnClickListener(v -> {
-            proxyTab = key;
-            showProxyPage();
-        });
-        column.addView(name, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        return column;
-    }
-
-    private void buildSideTab(ProxySide side) {
-        NodeStore.State state = proxy.getState();
-        RouteMode mode = side == ProxySide.BROWSER
-                ? state.getRouteMode() : state.getSystemRouteMode();
-        String selectedId = side == ProxySide.BROWSER
-                ? state.getSelectedId() : state.getSystemSelectedId();
-        String domesticId = side == ProxySide.BROWSER
-                ? state.getDomesticId() : state.getSystemDomesticId();
-        String foreignId = side == ProxySide.BROWSER
-                ? state.getForeignId() : state.getSystemForeignId();
-
-        // 模式横排
-        LinearLayout modes = new LinearLayout(this);
-        modes.setOrientation(LinearLayout.HORIZONTAL);
-        modes.setPadding(dp(12), dp(8), dp(12), dp(4));
-        for (RouteMode m : RouteMode.values()) {
-            TextView b = new TextView(this);
-            b.setText(m.getLabel());
-            b.setTextSize(15);
-            b.setGravity(Gravity.CENTER);
-            b.setPadding(0, dp(8), 0, dp(8));
-            boolean selected = m == mode;
-            themeText(b, selected
-                    ? V023Logic.ROLE_WHITE : V023Logic.ROLE_ACCENT);
-            themeGradientBg(b, selected
-                    ? V023Logic.ROLE_ACCENT : V023Logic.ROLE_FIELD, 9);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    0, dp(V029Logic.PROXY_MODE_BUTTON_DP), 1f);
-            lp.setMargins(dp(4), 0, dp(4), 0);
-            b.setLayoutParams(lp);
-            b.setOnClickListener(v -> {
-                // v0.2.17：自动模式没选齐/选重阻止切换并提示，
-                // 不悄悄变全局；先在国内/国外选好再点自动
-                if (m == RouteMode.AUTO) {
-                    NodeStore.State st = proxy.getState();
-                    String domId = side == ProxySide.BROWSER
-                            ? st.getDomesticId() : st.getSystemDomesticId();
-                    String forId = side == ProxySide.BROWSER
-                            ? st.getForeignId() : st.getSystemForeignId();
-                    String error = V0217Logic.INSTANCE.autoModeError(
-                            proxy.nodeById(domId), proxy.nodeById(forId));
-                    if (error != null) {
-                        toast(error);
-                        return;
-                    }
-                }
-                proxy.setMode(side, m);
+                proxy.setMode(activeSide, m);
+                proxyAutoRowsForced = false;
                 applyCoreThen(null);
                 showProxyPage();
-            });
-            modes.addView(b);
+            }));
         }
         listContent.addView(modes);
         listContent.addView(grayBar());
 
-        // 国内/国外折叠（自动模式选节点；链式复用这两个选择做前置/落地）
-        addCollapseSection(side, "国内", domesticId, true);
-        addCollapseSection(side, "国外", foreignId, false);
-        // 链式代理开关（v0.2.11，每侧独立，默认关）：国内前置→国外落地，
-        // 只走国外的流量进链。开启先校验，未选齐/选重/协议不兼容
-        // 明确提示并阻止开启，不生成坏配置。
-        boolean chainOn = proxy.chainEnabled(side);
+        // 国内/国外双选只在自动模式或链式开着时出现，不常驻占地方
+        boolean chainOn = proxy.chainEnabled(activeSide);
+        if (V0220Logic.INSTANCE.showAutoNodeRows(mode, chainOn)
+                || proxyAutoRowsForced) {
+            addCollapseSection(activeSide, "国内", domesticId, true);
+            addCollapseSection(activeSide, "国外", foreignId, false);
+        }
+        // 链式代理一行小开关：国内前置→国外落地，开启先校验
         viaSwitchRow("链式代理",
                 V0211Logic.INSTANCE.chainSubtitle(chainOn,
                         proxy.nodeById(domesticId),
                         proxy.nodeById(foreignId)),
                 chainOn,
                 (b, checked) -> {
-                    String error = proxy.setChainEnabled(side, checked);
+                    String error = proxy.setChainEnabled(activeSide, checked);
                     if (error != null) {
                         toast(error);
+                        // 展开国内/国外让用户选前置/落地
+                        proxyAutoRowsForced = true;
+                        expandedKeys.add("国内");
+                        expandedKeys.add("国外");
                         showProxyPage();
                         return;
                     }
+                    proxyAutoRowsForced = false;
                     applyCoreThen(null);
                     showProxyPage();
                 },
                 V0212Logic.SWITCH_CHAIN);
         listContent.addView(grayBar());
 
+        // 订阅入口行：显示订阅/节点数，点进订阅页更新/添加
+        int subNodeCount = 0;
+        for (NodeProfile n : state.getNodes()) {
+            if (n.getSubscriptionId() != null) subNodeCount++;
+        }
+        viaRow("订阅",
+                V0220Logic.INSTANCE.subscriptionEntrySubtitle(
+                        state.getSubscriptions().size(), subNodeCount,
+                        state.getSubscriptionEnabled()),
+                null, v -> showSubscriptionPage());
+        listContent.addView(grayBar());
+
+        if (state.getNodes().isEmpty()) {
+            listContent.addView(label(
+                    "还没有节点，点右上角 + 导入，或添加订阅",
+                    14, mutedColor()));
+            return;
+        }
         List<NodeProfile> manual = new ArrayList<>();
         Map<String, List<NodeProfile>> bySub = new LinkedHashMap<>();
         for (NodeProfile n : state.getNodes()) {
@@ -4487,11 +4555,7 @@ public class MainActivity extends Activity {
             else bySub.computeIfAbsent(n.getSubscriptionId(),
                     k -> new ArrayList<>()).add(n);
         }
-        if (state.getNodes().isEmpty()) {
-            return;
-        }
-        // 本地导入节点单独可折叠列表（v0.2.4，与订阅分组分开，
-        // 展开/收起状态持久化记住；点选/编辑/删除/国内国外不受影响）
+        // 本地节点可折叠分组（展开状态持久化记住）
         if (!manual.isEmpty()) {
             boolean localExpanded = settings.getLocalNodesExpanded();
             viaRow(V024Logic.LOCAL_GROUP_TITLE,
@@ -4503,7 +4567,7 @@ public class MainActivity extends Activity {
                     });
             if (localExpanded) {
                 for (NodeProfile node : manual) {
-                    addNodeRow(side, node, selectedId, domesticId,
+                    addNodeRow(activeSide, node, selectedId, domesticId,
                             foreignId, null);
                 }
             }
@@ -4511,9 +4575,10 @@ public class MainActivity extends Activity {
         // 订阅节点分组（可展开点选）
         for (Map.Entry<String, List<NodeProfile>> e : bySub.entrySet()) {
             String subName = subscriptionName(e.getKey());
-            String key = side.name() + "-sub-" + e.getKey();
+            String key = "sub-" + e.getKey();
             boolean expanded = expandedKeys.contains(key);
-            viaRow(subName, e.getValue().size() + " 个节点", expanded ? "▾" : "▸",
+            viaRow(subName, e.getValue().size() + " 个节点",
+                    expanded ? "▾" : "▸",
                     v -> {
                         if (expanded) expandedKeys.remove(key);
                         else expandedKeys.add(key);
@@ -4521,13 +4586,14 @@ public class MainActivity extends Activity {
                     });
             if (expanded) {
                 for (NodeProfile node : e.getValue()) {
-                    addNodeRow(side, node, selectedId, domesticId, foreignId,
-                            subName);
+                    addNodeRow(activeSide, node, selectedId, domesticId,
+                            foreignId, subName);
                 }
             }
         }
         listContent.addView(grayBar());
-        listContent.addView(textButton("重连内核", v -> applyCoreThen(null, true)));
+        listContent.addView(textButton("重连内核",
+                v -> applyCoreThen(null, true)));
     }
 
     private String subscriptionName(String id) {
@@ -4541,7 +4607,7 @@ public class MainActivity extends Activity {
 
     private void addCollapseSection(ProxySide side, String title,
             String selectedNodeId, boolean domestic) {
-        String key = side.name() + "-" + title;
+        String key = title;
         boolean expanded = expandedKeys.contains(key);
         NodeProfile current = proxy.nodeById(selectedNodeId);
         viaRow(title, current != null ? current.getName() : "未选",
@@ -4703,6 +4769,22 @@ public class MainActivity extends Activity {
         listFooter.addView(save);
     }
 
+    /** 订阅子页（v0.2.20 从代理页订阅入口行进入，返回回代理页）。 */
+    private void showSubscriptionPage() {
+        openListPage("subscription", "订阅");
+        // 返回键回代理页而不是浏览器页
+        listHeader.getChildAt(0).setOnClickListener(v -> showProxyPage());
+        viaSwitchRow("订阅自动更新", "关时节点保留可选，只停 24 小时自动更新",
+                proxy.getState().getSubscriptionEnabled(),
+                (b, checked) -> {
+                    proxy.setSubscriptionEnabled(checked);
+                    if (checked) maybeAutoUpdateSubscriptions();
+                    showSubscriptionPage();
+                });
+        listContent.addView(grayBar());
+        buildSubscriptionTab();
+    }
+
     private void buildSubscriptionTab() {
         List<NodeStore.Subscription> subs = proxy.getState().getSubscriptions();
         SimpleDateFormat fmt = new SimpleDateFormat("MM-dd HH:mm", Locale.ROOT);
@@ -4769,6 +4851,7 @@ public class MainActivity extends Activity {
                                 applyCoreThen(null);
                             }
                             if ("proxy".equals(currentListKind)) showProxyPage();
+                            else if ("subscription".equals(currentListKind)) showSubscriptionPage();
                         });
                         return kotlin.Unit.INSTANCE;
                     });
@@ -4789,6 +4872,7 @@ public class MainActivity extends Activity {
                     applyCoreThen(null);
                 }
                 if ("proxy".equals(currentListKind)) showProxyPage();
+                            else if ("subscription".equals(currentListKind)) showSubscriptionPage();
             });
             return kotlin.Unit.INSTANCE;
         });
@@ -4961,15 +5045,8 @@ public class MainActivity extends Activity {
                 showSettingsPage();
             });
         }
-        viaSection("数据");
-        viaRow("导出数据", "书签/历史/节点/订阅/设置等，不含登录状态",
-                null, v -> exportData());
-        viaRow("导入数据", "从导出文件恢复，导入前自动备份当前数据",
-                null, v -> importData());
-        viaRow("导出书签", "标准 HTML，其他浏览器可导入",
-                null, v -> exportBookmarksHtml());
-        viaRow("导入书签", "从 HTML 书签文件导入",
-                null, v -> importBookmarksHtml());
+        // v0.2.20：设置里导入导出入口去掉（迪迦要求）；
+        // ExportImport 底层代码保留但界面无入口
         viaSection("代理与后台");
         viaRow("更新分流规则", rulesetVersionLabel(), null,
                 v -> updateRulesets());
@@ -6478,9 +6555,11 @@ public class MainActivity extends Activity {
 
     private void setSystemEnabled(boolean enabled) {
         if (!enabled) {
+            // 同步单范围回落关（VPN 被顶掉/授权拒绝走这里）
             proxy.setSystemEnabled(false);
             applyCoreThen(() -> stopVpnService());
             updateFabs();
+            refreshHome();
             return;
         }
         Intent prepare = VpnService.prepare(this);
@@ -6492,11 +6571,18 @@ public class MainActivity extends Activity {
     }
 
     private void enableSystem() {
-        proxy.setSystemEnabled(true);
+        // v0.2.20：切到全局系统范围（一套选择，浏览器被接管）
+        String error = proxy.setScope(ProxyScope.SYSTEM);
+        if (error != null) {
+            toast(error);
+            if ("proxy".equals(currentListKind)) showProxyPage();
+            return;
+        }
         startVpnService();
         // v0.2.17：不等猜时间，applyCore 内等 VpnService 真就绪
         applyCoreThen(null);
         updateFabs();
+        refreshHome();
     }
 
     private void startVpnService() {
@@ -6521,6 +6607,7 @@ public class MainActivity extends Activity {
                 proxy.setSystemEnabled(false);
                 toast("系统代理需要 VPN 授权");
                 if ("proxy".equals(currentListKind)) showProxyPage();
+                            else if ("subscription".equals(currentListKind)) showSubscriptionPage();
             }
         } else if (requestCode == REQ_QR) {
             if (resultCode == RESULT_OK && data != null) {
@@ -7253,8 +7340,7 @@ public class MainActivity extends Activity {
                             : "代理切换失败：" + error);
                 } else {
                     if (toastResult) toast("重连成功");
-                    log("[core] 已切换 浏览器=" + proxy.getBrowserEnabled()
-                            + " 系统=" + proxy.getSystemEnabled()
+                    log("[core] 已切换 范围=" + proxy.getScope()
                             + " 端口=" + proxy.getMixedPort());
                 }
                 updateFabs();

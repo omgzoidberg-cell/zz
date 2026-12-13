@@ -211,9 +211,9 @@ class V0213LogicTest {
         assertTrue(src.contains("[upload]"))
         assertTrue(src.contains("openUploadTestPage"))
         assertTrue(src.contains("上传自测"))
-        // 开关 scale 走 V0213（=1），页脚新高度
+        // 开关 scale 走 V0213（=1）；v0.2.20 底部三开关页脚去掉
         assertTrue(src.contains("V0213Logic.INSTANCE.switchScale"))
-        assertTrue(src.contains("dp(V0213Logic.PROXY_FOOTER_COLUMNS_DP)"))
+        assertTrue(!src.contains("proxyColumn("))
     }
 
     // ------------------------------------------------ 下载暂停/继续

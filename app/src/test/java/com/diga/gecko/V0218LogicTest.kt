@@ -33,7 +33,7 @@ class V0218LogicTest {
 
     @Test
     fun versionAndGithubRow() {
-        assertTrue(main.contains("VERSION = \"0.2.19\""))
+        assertTrue(main.contains("VERSION = \"0.2.20\""))
         // 点按版本号行打开 GitHub Releases，长按进日志保留
         assertTrue(
             main.contains(
@@ -44,13 +44,13 @@ class V0218LogicTest {
         assertTrue(main.contains("openUrlNewTab(GITHUB_RELEASES_URL"))
         assertTrue(main.contains("versionRowParent.setOnLongClickListener"))
         val gradle = src("app/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 23"))
-        assertTrue(gradle.contains("versionName = \"0.2.19\""))
+        assertTrue(gradle.contains("versionCode = 24"))
+        assertTrue(gradle.contains("versionName = \"0.2.20\""))
         val manual = src("manual-build.py")
-        assertTrue(manual.contains("\"--version-code\", \"23\""))
-        assertTrue(manual.contains("\"--version-name\", \"0.2.19\""))
-        assertTrue(manual.contains("VERSION_CODE = 23"))
-        assertTrue(manual.contains("VERSION_NAME = \"0.2.19\""))
+        assertTrue(manual.contains("\"--version-code\", \"24\""))
+        assertTrue(manual.contains("\"--version-name\", \"0.2.20\""))
+        assertTrue(manual.contains("VERSION_CODE = 24"))
+        assertTrue(manual.contains("VERSION_NAME = \"0.2.20\""))
     }
 
     // ------------------------------------------------ 1 无痕补漏
@@ -96,10 +96,15 @@ class V0218LogicTest {
 
     @Test
     fun settingsEntries() {
-        assertTrue(main.contains("导出数据"))
-        assertTrue(main.contains("导入数据"))
-        assertTrue(main.contains("导出书签"))
-        assertTrue(main.contains("导入书签"))
+        // v0.2.20 设置里导入导出入口已去掉（底层代码保留）
+        val settings = main.substring(
+            main.indexOf("private void showSettingsPage()"),
+            main.indexOf("private void showTextZoomDialog"),
+        )
+        assertFalse(settings.contains("导出数据"))
+        assertFalse(settings.contains("导入数据"))
+        assertFalse(settings.contains("导出书签"))
+        assertFalse(settings.contains("导入书签"))
         assertTrue(main.contains("更新分流规则"))
         assertTrue(main.contains("后台运行设置"))
         assertTrue(main.contains("ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"))

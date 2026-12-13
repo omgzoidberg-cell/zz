@@ -82,8 +82,6 @@ object ConfigBuilder {
         foreignNode: NodeProfile? = null,
         listenPort: Int = 2080,
         clashApiPort: Int? = null,
-        proxyUsername: String? = null,
-        proxyPassword: String? = null,
         clashSecret: String? = null,
     ): String = buildDual(
         browser = SideConfig(node, routeMode, domesticNode, foreignNode),
@@ -92,8 +90,6 @@ object ConfigBuilder {
         ruleSetDir = ruleSetDir,
         listenPort = listenPort,
         clashApiPort = clashApiPort,
-        proxyUsername = proxyUsername,
-        proxyPassword = proxyPassword,
         clashSecret = clashSecret,
     )
 
@@ -108,8 +104,6 @@ object ConfigBuilder {
         ruleSetDir: String? = null,
         listenPort: Int = 2080,
         clashApiPort: Int? = null,
-        proxyUsername: String? = null,
-        proxyPassword: String? = null,
         clashSecret: String? = null,
     ): String {
         require(browser != null || system != null) { "两侧都关闭时不应生成配置" }
@@ -229,24 +223,12 @@ object ConfigBuilder {
                         ProxySide.BROWSER -> put(JSONObject().apply {
                             put("type", "mixed")
                             put("tag", side.inboundTag)
-                            // 只绑回环 + 固定随机高端口 + 账密认证
-                            // （v0.2.17 本机端口加锁）：本机其他 App
-                            // 扫到端口没有账密也蹭不了代理。Gecko 走
-                            // HTTP 代理 407 自动填账密（库存 SOCKS
-                            // prefs 无账密字段），App 自发请求走
-                            // SOCKS5 用户名/密码认证。
+                            // 只绑回环 + 固定随机高端口，无账密
+                            // （v0.2.20 去掉 v0.2.17 本机端口加锁：
+                            // 真机 407 弹窗漏给用户且连不上网，
+                            // 迪迦要求去掉，恢复无认证 SOCKS 入站）
                             put("listen", "127.0.0.1")
                             put("listen_port", listenPort)
-                            if (!proxyUsername.isNullOrBlank() &&
-                                !proxyPassword.isNullOrBlank()
-                            ) {
-                                put("users", JSONArray().apply {
-                                    put(JSONObject().apply {
-                                        put("username", proxyUsername)
-                                        put("password", proxyPassword)
-                                    })
-                                })
-                            }
                         })
                         ProxySide.SYSTEM -> put(JSONObject().apply {
                             // 同 DigaBox 已验证参数：gvisor、纯 IPv4（只给 IPv4 地址）、

@@ -84,18 +84,15 @@ object V0217Logic {
     fun coreRetryDelayMs(attempt: Int): Long =
         300L shl attempt.coerceIn(0, 3)
 
-    // ------------------------------------------------ 本机端口加锁
+    // ------------------------------------------------ Clash API secret
 
     /**
-     * 本机代理账密与 Clash API secret：每进程随机生成、只驻内存，
-     * 不落盘、不展示。Gecko 库存 SOCKS prefs 没有账密字段
-     * （libxul 核实无 network.proxy.socks_username），因此 Gecko
-     * 改走 HTTP 代理，407 时经 onAuthPrompt 自动填这组账密；
-     * App 自发请求走 SOCKS5 用户名/密码认证（RFC 1929）。
+     * Clash API secret：每进程随机生成、只驻内存，不落盘。
+     * v0.2.20 去掉本机 mixed 入站账密锁（真机 407 弹窗且
+     * 连不上网），只保留 Clash secret 防本机其他 App
+     * 看连接列表（不影响连网）。
      */
     object LocalProxyAuth {
-        val username: String = randomToken(12)
-        val password: String = randomToken(24)
         val clashSecret: String = randomToken(24)
 
         private fun randomToken(bytes: Int): String {
@@ -104,18 +101,6 @@ object V0217Logic {
             return Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(buf)
         }
-    }
-
-    /**
-     * Gecko 407 认证弹窗是否来自本机代理（moz-proxy://127.0.0.1:端口）。
-     * 只有精确匹配本机代理才自动填账密，站点认证绝不喂代理密码。
-     */
-    fun isLocalProxyAuthUri(uri: String?, mixedPort: Int): Boolean {
-        if (uri.isNullOrBlank() || mixedPort <= 0) return false
-        val u = uri.trim().lowercase()
-        return u == "moz-proxy://127.0.0.1:$mixedPort" ||
-            u.startsWith("moz-proxy://127.0.0.1:$mixedPort/") ||
-            u == "127.0.0.1:$mixedPort"
     }
 
     /** Clash API 请求头（secret 认证）。 */

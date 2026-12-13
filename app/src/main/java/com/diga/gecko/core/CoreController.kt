@@ -151,7 +151,7 @@ object CoreController : PlatformInterface, CommandServerHandler {
         }
         // v0.2.17：先组装并校验新配置（自动模式/链式校验在此抛错），
         // 校验不过旧内核原样继续跑，不出现开关开着实际直连；
-        // 本机 mixed 入站带随机账密、Clash API 带 secret。
+        // mixed 入站无账密（v0.2.20 去锁），Clash API 带 secret。
         val config = ConfigBuilder.buildDual(
             browser = browser,
             system = system,
@@ -159,8 +159,6 @@ object CoreController : PlatformInterface, CommandServerHandler {
             ruleSetDir = ruleSetDir?.absolutePath,
             listenPort = if (port > 0) port else 2080,
             clashApiPort = clashPort,
-            proxyUsername = V0217Logic.LocalProxyAuth.username,
-            proxyPassword = V0217Logic.LocalProxyAuth.password,
             clashSecret = V0217Logic.LocalProxyAuth.clashSecret,
         )
         // v0.2.18 切换计划：配置未变跳过重启（重复 applyCore/
@@ -437,29 +435,17 @@ object CoreController : PlatformInterface, CommandServerHandler {
                 Socket().use { socket ->
                     socket.connect(InetSocketAddress("127.0.0.1", port), 500)
                     socket.soTimeout = 1000
-                    // SOCKS5 问候带账密认证（v0.2.17 本机端口加锁）：
-                    // 先报 USER-PASS 方法，再发随机账密验证入站真的起来
+                    // SOCKS5 无认证问候（v0.2.20 去掉账密锁）
                     val out = socket.getOutputStream()
                     val input = socket.getInputStream()
-                    out.write(byteArrayOf(0x05, 0x01, 0x02))
+                    out.write(byteArrayOf(0x05, 0x01, 0x00))
                     out.flush()
                     val resp = ByteArray(2)
-                    var read = input.read(resp)
+                    val read = input.read(resp)
                     check(
                         read == 2 && resp[0] == 0x05.toByte() &&
-                            resp[1] == 0x02.toByte(),
+                            resp[1] == 0x00.toByte(),
                     ) { "SOCKS5 握手异常" }
-                    out.write(
-                        ProxyHttp.socksAuthRequest(
-                            V0217Logic.LocalProxyAuth.username,
-                            V0217Logic.LocalProxyAuth.password,
-                        ),
-                    )
-                    out.flush()
-                    read = input.read(resp)
-                    check(read == 2 && resp[1] == 0x00.toByte()) {
-                        "SOCKS5 本机认证异常"
-                    }
                 }
                 return
             } catch (e: Exception) {

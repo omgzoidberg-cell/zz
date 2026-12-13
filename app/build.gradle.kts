@@ -10,8 +10,8 @@ android {
         applicationId = "com.diga.gecko"
         minSdk = 26
         targetSdk = 36
-        versionCode = 23
-        versionName = "0.2.19"
+        versionCode = 24
+        versionName = "0.2.20"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }

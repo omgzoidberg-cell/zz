@@ -33,20 +33,14 @@ class V029LogicTest {
         // 打开列表页重置标签页残留的 minimumHeight 与滚动位置
         assertTrue(src.contains("listContent.setMinimumHeight(0)"))
         assertTrue(src.contains("listScroll.scrollTo(0, 0)"))
-        // 内容区显式 weight、页脚显式高度
+        // 内容区显式 weight
         assertTrue(src.contains("V029Logic.LIST_CONTENT_WEIGHT"))
-        // v0.2.11 起页脚改三列固定高度（开关在名字上方），规格见 V0211Logic
-        assertTrue(src.contains("dp(V0213Logic.PROXY_FOOTER_COLUMNS_DP)"))
-        // 模式/国内国外/本地节点/重连/底部三页都在代理页构建路径里
-        for (s in listOf("buildSideTab", "本地节点", "重连内核",
-                "proxyColumn(\"系统\"", "proxyColumn(\"浏览器\"",
-                "proxyColumn(\"订阅\"")) {
+        // v0.2.20 混合式：状态卡+范围三段+订阅入口，底部三开关去掉
+        for (s in listOf("buildStatusCard", "buildScopeSegments",
+                "buildProxyBody", "本地节点", "重连内核",
+                "showSubscriptionPage")) {
             assertTrue("代理页缺 $s", src.contains(s))
         }
-        // 底部开关行不显示「浏览器代理/系统代理」文字
-        val switchSection = src.substringAfter("LinearLayout columns")
-            .substringBefore("private void buildSideTab")
-        assertTrue(!switchSection.contains("setText(\"浏览器代理\")"))
-        assertTrue(!switchSection.contains("setText(\"系统代理\")"))
+        assertTrue(!src.contains("proxyColumn("))
     }
 }
