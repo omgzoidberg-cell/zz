@@ -180,8 +180,9 @@ object ConfigBuilder {
                         continue
                     }
                     if (side.split) {
-                        // 谷歌系域名强制远程解析，不被国内规则截走
-                        // （v0.2.18 补全子集，取舍见 V0218Logic）
+                        // 谷歌商店/服务域名强制远程解析，不被国内规则截走
+                        // （v0.2.21 补商店下载链路，见 V0221Logic；
+                        // 本组 DNS 规则排在国内本地解析之前）
                         addDnsFallbackRules(
                             dnsRules, side.inboundTag,
                             primaryTag = side.remoteDnsTag,
@@ -190,7 +191,7 @@ object ConfigBuilder {
                         ) {
                             put(
                                 "domain_suffix",
-                                JSONArray(V0218Logic.GOOGLE_FORCE_SUFFIXES),
+                                JSONArray(V0221Logic.GOOGLE_PLAY_FORCE_SUFFIXES),
                             )
                         }
                         // 国内域名本地加密解析（主备），不进节点
@@ -370,13 +371,14 @@ object ConfigBuilder {
                             // 谷歌系域名强制走本侧节点（自动模式即国外
                             // 节点）：商店下载/视频域名不被 geosite-cn/
                             // geoip-cn 误判国内截走（同 DigaBox v0.1.18
-                            // 修复，v0.2.18 补全域名子集，系统侧另有
+                            // 修复，v0.2.21 补商店下载链路；本规则排在下方
+                            // geosite-cn/geoip-cn 国内规则之前，系统侧另有
                             // 上面的包名规则双保险）
                             put(JSONObject().apply {
                                 put("inbound", side.inboundTag)
                                 put(
                                     "domain_suffix",
-                                    JSONArray(V0218Logic.GOOGLE_FORCE_SUFFIXES),
+                                    JSONArray(V0221Logic.GOOGLE_PLAY_FORCE_SUFFIXES),
                                 )
                                 put("outbound", side.proxyTag)
                             })

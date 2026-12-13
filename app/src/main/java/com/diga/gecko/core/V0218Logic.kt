@@ -136,9 +136,9 @@ object V0218Logic {
      * 校验通过才原子替换进 filesDir/ruleset。
      */
     const val RULESET_GEOSITE_CN_URL =
-        "https://github.com/SagerNet/sing-geosite/releases/latest/download/geosite-cn.srs"
+        "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs"
     const val RULESET_GEOIP_CN_URL =
-        "https://github.com/SagerNet/sing-geoip/releases/latest/download/geoip-cn.srs"
+        "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs"
 
     /** 版本日期记录：SharedPreferences 名与 key（UI 下载后写）。 */
     const val RULESET_META_PREFS = "ruleset-meta"

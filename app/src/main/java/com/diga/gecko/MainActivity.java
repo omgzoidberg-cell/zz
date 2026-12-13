@@ -99,6 +99,7 @@ import com.diga.gecko.core.V0216Logic;
 import com.diga.gecko.core.V0217Logic;
 import com.diga.gecko.core.V0218Logic;
 import com.diga.gecko.core.V0220Logic;
+import com.diga.gecko.core.V0221Logic;
 import com.diga.gecko.core.CoreController;
 import com.diga.gecko.data.Bookmark;
 import com.diga.gecko.data.BrowserDataLogic;
@@ -153,7 +154,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 火狐版（zz）v0.2.20：GeckoView 引擎 + sing-box 单范围代理。
+ * 火狐版（zz）v0.2.21：GeckoView 引擎 + sing-box 单范围代理。
  * Gecko prefs 静态指向固定本地 mixed 端口（无认证 SOCKS5，
  * 远程 DNS），内核常驻：关=direct、仅浏览器=浏览器走节点、
  * 全局系统=TUN 走节点且浏览器被接管（fail-closed）。
@@ -180,7 +181,7 @@ public class MainActivity extends Activity {
     static final String GITHUB_RELEASES_URL =
             "https://github.com/omgzoidberg-cell/zz/releases";
     private static final String HOME = "https://www.google.com/";
-    private static final String VERSION = "0.2.20";
+    private static final String VERSION = "0.2.21";
 
     private ProxyManager proxy;
     private BrowserStore browserStore;
@@ -423,7 +424,13 @@ public class MainActivity extends Activity {
     }
 
     private void handleViewIntent(Intent intent) {
-        if (intent == null || runtime == null) return;
+        if (intent == null) return;
+        // v0.2.21 点状态栏连接通知进代理页
+        if (intent.getBooleanExtra(V0221Logic.EXTRA_OPEN_PROXY, false)) {
+            showProxyPage();
+            return;
+        }
+        if (runtime == null) return;
         Uri data = intent.getData();
         if (data != null && ("http".equals(data.getScheme())
                 || "https".equals(data.getScheme()))) {
@@ -3334,6 +3341,7 @@ public class MainActivity extends Activity {
                     systemLatencyMs = ms;
                 }
                 refreshHome();
+                syncBrowserProxyNotification();
                 if ("proxy".equals(currentListKind)) showProxyPage();
                             else if ("subscription".equals(currentListKind)) showSubscriptionPage();
             });
@@ -4023,50 +4031,81 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------ 下载列表
 
     private void showDownloadsPage() {
-        openListPage("downloads", "下载列表");
+        openListPage("downloads", "下载");
         if (downloads.isEmpty()) {
             listContent.addView(label("还没有下载", 14, mutedColor()));
+            return;
         }
-        for (DownloadRecord d : new ArrayList<>(downloads)) {
-            String subtitle;
-            if ("RUNNING".equals(d.getStatus())) {
-                subtitle = DownloadSpeedLogic.INSTANCE.progressLabel(
-                        d.getDownloadedBytes(), d.getTotalBytes(),
-                        d.getSpeedBytesPerSec());
-            } else if ("PAUSED".equals(d.getStatus())) {
-                subtitle = V0213Logic.INSTANCE.pausedLabel(
-                        d.getDownloadedBytes(), d.getTotalBytes());
-            } else if ("DONE".equals(d.getStatus())) {
-                subtitle = "已完成 · " + DownloadSpeedLogic.INSTANCE
-                        .formatBytes(d.getDownloadedBytes());
-            } else {
-                subtitle = "失败" + (d.getError() != null ? " · " + d.getError() : "");
+        // v0.2.21 Via 式：下载中 / 已完成 / 失败分区分组，
+        // 每行文件名 + 大小/进度/速度/剩余，下载中带进度条
+        for (String section : V0221Logic.INSTANCE.getDOWNLOAD_SECTIONS()) {
+            boolean any = false;
+            for (DownloadRecord d : new ArrayList<>(downloads)) {
+                if (!section.equals(
+                        V0221Logic.INSTANCE.downloadSection(d.getStatus()))) {
+                    continue;
+                }
+                if (!any) {
+                    viaSection(section);
+                    any = true;
+                }
+                addDownloadRow(d);
             }
-            if (incognitoDownloadIds.contains(d.getId())) {
-                subtitle = "无痕 · " + subtitle;
-            }
-            // v0.2.13：点进行中暂停、点已暂停继续；已完成点按打开；
-            // 长按菜单与右侧「⋯」保留
-            TextView titleView = viaRow(d.getFileName(), subtitle, "⋯",
-                    v -> onDownloadTap(d));
-            // 长按整行出取消/删除菜单（v0.2.5 修复）：旧版监听挂在
-            // 行内文字容器上，箭头/右侧区域长按无反应且无可见入口；
-            // 现在整行+所有子 View 都挂长按，右侧「⋯」点按也出菜单
-            View rowView = (View) titleView.getParent().getParent();
-            attachDownloadLongPress(rowView, d);
-            attachDownloadTap(rowView, d);
-            // 右侧「⋯」点按直接出菜单（已完成也不用先打开文件）
-            if (rowView instanceof ViewGroup) {
-                ViewGroup rowGroup = (ViewGroup) rowView;
-                for (int i = 0; i < rowGroup.getChildCount(); i++) {
-                    View child = rowGroup.getChildAt(i);
-                    if (child instanceof TextView
-                            && "⋯".equals(((TextView) child).getText().toString())) {
-                        child.setPadding(dp(12), dp(8), dp(4), dp(8));
-                        child.setOnClickListener(v -> showDownloadMenu(d));
-                    }
+        }
+    }
+
+    private void addDownloadRow(DownloadRecord d) {
+        String subtitle;
+        if ("RUNNING".equals(d.getStatus())) {
+            subtitle = DownloadSpeedLogic.INSTANCE.progressLabel(
+                    d.getDownloadedBytes(), d.getTotalBytes(),
+                    d.getSpeedBytesPerSec());
+        } else if ("PAUSED".equals(d.getStatus())) {
+            subtitle = V0213Logic.INSTANCE.pausedLabel(
+                    d.getDownloadedBytes(), d.getTotalBytes());
+        } else if ("DONE".equals(d.getStatus())) {
+            subtitle = "已完成 · " + DownloadSpeedLogic.INSTANCE
+                    .formatBytes(d.getDownloadedBytes());
+        } else {
+            subtitle = "失败" + (d.getError() != null ? " · " + d.getError() : "");
+        }
+        if (incognitoDownloadIds.contains(d.getId())) {
+            subtitle = "无痕 · " + subtitle;
+        }
+        TextView titleView = viaRow(d.getFileName(), subtitle, "⋯",
+                v -> onDownloadTap(d));
+        View rowView = (View) titleView.getParent().getParent();
+        attachDownloadLongPress(rowView, d);
+        attachDownloadTap(rowView, d);
+        if (rowView instanceof ViewGroup) {
+            ViewGroup rowGroup = (ViewGroup) rowView;
+            for (int i = 0; i < rowGroup.getChildCount(); i++) {
+                View child = rowGroup.getChildAt(i);
+                if (child instanceof TextView
+                        && "⋯".equals(((TextView) child).getText().toString())) {
+                    child.setPadding(dp(12), dp(8), dp(4), dp(8));
+                    child.setOnClickListener(v -> showDownloadMenu(d));
                 }
             }
+        }
+        // 下载中/已暂停在行下加细进度条（Via 式）
+        if ("RUNNING".equals(d.getStatus())
+                || "PAUSED".equals(d.getStatus())) {
+            ProgressBar bar = new ProgressBar(this, null,
+                    android.R.attr.progressBarStyleHorizontal);
+            int percent = V0221Logic.INSTANCE.progressPercent(
+                    d.getDownloadedBytes(), d.getTotalBytes());
+            bar.setMax(100);
+            if (percent < 0) {
+                bar.setIndeterminate(true);
+            } else {
+                bar.setProgress(percent);
+            }
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(3));
+            lp.setMargins(dp(16), 0, dp(16), dp(6));
+            bar.setLayoutParams(lp);
+            listContent.addView(bar);
         }
     }
 
@@ -4151,13 +4190,19 @@ public class MainActivity extends Activity {
 
     private void showDownloadMenu(DownloadRecord d) {
         java.util.List<String> items = new ArrayList<>(
-                V0213Logic.INSTANCE.downloadMenuActions(
+                V0221Logic.INSTANCE.downloadMenuActions(
                         d.getStatus(), d.getLocalUri() != null));
         dialogBuilder()
                 .setTitle(d.getFileName())
                 .setItems(items.toArray(new String[0]), (dlg, which) -> {
                     String action = items.get(which);
                     if ("打开".equals(action)) openDownloadedFile(d);
+                    else if ("打开方式".equals(action)) openDownloadedFileAs(d);
+                    else if ("分享".equals(action)) shareDownloadedFile(d);
+                    else if ("复制链接".equals(action)) {
+                        copyToClipboard(d.getUrl());
+                        toast("已复制链接");
+                    }
                     else if ("暂停".equals(action)) pauseDownload(d);
                     else if ("继续下载".equals(action)) resumeDownload(d);
                     else if ("取消下载".equals(action)) cancelDownload(d);
@@ -4221,15 +4266,76 @@ public class MainActivity extends Activity {
         handler.postDelayed(() -> deletePartialWhenIdle(id), 500);
     }
 
+    /**
+     * v0.2.21 下载完直接打开：APK 进系统安装界面（首次系统
+     * 询问是否允许 zz 安装，未授权先引导去设置开），图片/
+     * 音乐/视频/文档按 MIME 用对应 App 打开；文件已删/移动
+     * 或没有能打开的 App 时明确提示，不崩溃。
+     */
     private void openDownloadedFile(DownloadRecord d) {
+        openDownloadedFile(d, false);
+    }
+
+    private void openDownloadedFileAs(DownloadRecord d) {
+        openDownloadedFile(d, true);
+    }
+
+    private void openDownloadedFile(DownloadRecord d, boolean chooser) {
+        if (d.getLocalUri() == null) {
+            toast("文件不存在，可能已被删除");
+            return;
+        }
+        Uri uri = Uri.parse(d.getLocalUri());
+        if ("file".equals(uri.getScheme())
+                && !new File(uri.getPath()).exists()) {
+            toast("文件不存在，可能已被删除或移动");
+            return;
+        }
+        String mime = V0221Logic.INSTANCE.openMime(
+                d.getFileName(), d.getMimeType());
+        boolean apk = V0221Logic.INSTANCE.isApk(
+                d.getFileName(), d.getMimeType());
+        if (apk && !getPackageManager().canRequestPackageInstalls()) {
+            toast("先允许 zz 安装应用，再点这个安装包");
+            try {
+                startActivity(new Intent(
+                        android.provider.Settings
+                                .ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (Exception e) {
+                toast("打不开安装授权设置");
+            }
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(uri, mime);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
-            Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setDataAndType(Uri.parse(d.getLocalUri()),
-                    d.getMimeType() != null ? d.getMimeType() : "*/*");
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivity(intent);
+            startActivity(chooser
+                    ? Intent.createChooser(intent, "打开方式")
+                    : intent);
+        } catch (android.content.ActivityNotFoundException e) {
+            toast(apk ? "打不开安装界面" : "没有能打开这个文件的应用");
         } catch (Exception e) {
-            toast("打不开这个文件");
+            toast("打不开这个文件，可能已被删除或移动");
+        }
+    }
+
+    private void shareDownloadedFile(DownloadRecord d) {
+        if (d.getLocalUri() == null) {
+            toast("文件不存在，可能已被删除");
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_SEND);
+        intent.setType(V0221Logic.INSTANCE.openMime(
+                d.getFileName(), d.getMimeType()));
+        intent.putExtra(Intent.EXTRA_STREAM, Uri.parse(d.getLocalUri()));
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivity(Intent.createChooser(intent, "分享"));
+        } catch (Exception e) {
+            toast("分享失败");
         }
     }
 
@@ -5047,11 +5153,24 @@ public class MainActivity extends Activity {
         }
         // v0.2.20：设置里导入导出入口去掉（迪迦要求）；
         // ExportImport 底层代码保留但界面无入口
-        viaSection("代理与后台");
-        viaRow("更新分流规则", rulesetVersionLabel(), null,
-                v -> updateRulesets());
-        viaRow("后台运行设置", "浏览器代理被系统杀掉时在此放行",
-                null, v -> openBatterySettings());
+        // v0.2.21 设置清理：更新分流规则/后台运行设置两行去掉
+        // （迪迦要求）；规则更新底层代码保留但界面无入口，
+        // 规则集随版本内置更新
+        viaSection("代理");
+        viaSwitchRow("浏览器代理连接通知",
+                browserProxyNotifEnabled()
+                        ? "仅浏览器代理时状态栏显示并保活"
+                        : "已关闭，浏览器代理后台可能被系统杀掉",
+                browserProxyNotifEnabled(), (b, checked) -> {
+                    getSharedPreferences("zz_prefs", MODE_PRIVATE).edit()
+                            .putBoolean(
+                                    V0221Logic.BROWSER_PROXY_NOTIF_PREF,
+                                    checked)
+                            .apply();
+                    if (checked) ensureNotificationPermission();
+                    syncBrowserProxyNotification();
+                    showSettingsPage();
+                });
         viaSection("关于");
         // v0.2.16 设置清理：日志/上传自测入口去掉；日志后台
         // 保留，长按版本号调取（页面菜单里也有日志入口）。
@@ -7327,6 +7446,30 @@ public class MainActivity extends Activity {
         }
     }
 
+    private boolean browserProxyNotifEnabled() {
+        return getSharedPreferences("zz_prefs", MODE_PRIVATE)
+                .getBoolean(V0221Logic.BROWSER_PROXY_NOTIF_PREF, true);
+    }
+
+    /**
+     * v0.2.21 仅浏览器代理状态栏通知同步：仅浏览器范围 +
+     * 设置开启 + 内核已连接才显示（前台服务保活）；关代理/
+     * 切全局系统/设置关通知立即消失；节点不通文案同步。
+     */
+    private void syncBrowserProxyNotification() {
+        NodeProfile current = proxy.currentNode();
+        String text = V0221Logic.INSTANCE.browserProxyNotification(
+                proxy.getScope(), browserProxyNotifEnabled(),
+                "已连接".equals(proxyStatusText()),
+                current != null ? current.getName() : null,
+                proxy.healthHint(ProxySide.BROWSER) != null);
+        if (text != null) {
+            BrowserProxyService.start(this, text);
+        } else {
+            BrowserProxyService.stop(this);
+        }
+    }
+
     private void applyCoreThen(Runnable after) {
         applyCoreThen(after, false);
     }
@@ -7344,6 +7487,7 @@ public class MainActivity extends Activity {
                             + " 端口=" + proxy.getMixedPort());
                 }
                 updateFabs();
+                syncBrowserProxyNotification();
                 // v0.2.12：开关打开/配置变化后内核就绪，自动测延迟
                 if (error == null) maybeAutoMeasureLatency(true);
                 if (after != null) after.run();

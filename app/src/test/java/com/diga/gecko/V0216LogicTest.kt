@@ -174,6 +174,6 @@ class V0216LogicTest {
         assertTrue(main.contains("[resume]"))
         assertTrue(main.contains("pausedAtMs = SystemClock.elapsedRealtime()"))
         // 版本号
-        assertTrue(main.contains("VERSION = \"0.2.20\""))
+        assertTrue(main.contains("VERSION = \"0.2.21\""))
     }
 }
