@@ -156,7 +156,7 @@ class V0210LogicTest {
         assertTrue(main.contains("copySettingsPullRefresh"))
         assertTrue(main.contains("onPullScrollState"))
         assertTrue(main.contains("V0210Logic"))
-        assertTrue(main.contains("\"0.2.12\""))
+        assertTrue(main.contains("\"0.2.13\""))
         val content = File(root,
             "assets/diga-bridge/content.js").readText()
         assertTrue(content.contains("pull-scroll-state"))

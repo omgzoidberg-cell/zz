@@ -352,7 +352,7 @@ class V0211LogicTest {
                 "workspace/diga-gecko/app/src/main/java/com/diga/gecko/" +
                     "MainActivity.java"),
         ).firstOrNull { it.exists() }?.readText() ?: return
-        assertTrue(main.contains("VERSION = \"0.2.12\""))
+        assertTrue(main.contains("VERSION = \"0.2.13\""))
         // 底部三列：开关在名字上方、订阅列无延迟、点名字切页
         assertTrue(main.contains("proxyColumn(\"系统\", \"system\""))
         assertTrue(main.contains("proxyColumn(\"浏览器\", \"browser\""))

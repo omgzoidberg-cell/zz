@@ -383,6 +383,7 @@ class BrowserStore(private val file: File) {
             DownloadRecord.STATUS_RUNNING,
             DownloadRecord.STATUS_DONE,
             DownloadRecord.STATUS_FAILED,
+            DownloadRecord.STATUS_PAUSED,
         )
     }
 }

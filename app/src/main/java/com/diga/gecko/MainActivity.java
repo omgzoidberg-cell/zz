@@ -29,7 +29,9 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.database.Cursor;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -88,6 +90,7 @@ import com.diga.gecko.core.V029Logic;
 import com.diga.gecko.core.V0210Logic;
 import com.diga.gecko.core.V0211Logic;
 import com.diga.gecko.core.V0212Logic;
+import com.diga.gecko.core.V0213Logic;
 import com.diga.gecko.data.Bookmark;
 import com.diga.gecko.data.BrowserDataLogic;
 import com.diga.gecko.data.BrowserSettings;
@@ -117,6 +120,7 @@ import org.mozilla.geckoview.WebRequestError;
 import org.mozilla.geckoview.WebResponse;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.FileWriter;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -138,7 +142,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 火狐版（zz）v0.2.12：GeckoView 引擎 + sing-box 双开关，z 功能搬运版。
+ * 火狐版（zz）v0.2.13：GeckoView 引擎 + sing-box 双开关，z 功能搬运版。
  * Gecko prefs 静态指向固定本地 mixed 端口（SOCKS5 远程 DNS），内核常驻：
  * 浏览器关=direct、开=浏览器侧节点、只开系统=接管系统侧（fail-closed）。
  * 翻译/广告拦截经内置扩展桥（BridgeExtension），App 自发请求统一走
@@ -154,7 +158,7 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE = 44;
     private static final int REQ_CAMERA = 45;
     private static final String HOME = "https://www.google.com/";
-    private static final String VERSION = "0.2.12";
+    private static final String VERSION = "0.2.13";
 
     private ProxyManager proxy;
     private BrowserStore browserStore;
@@ -226,6 +230,8 @@ public class MainActivity extends Activity {
     // 下载取消/删除：已删 id 防线程回写复活，外部流可关流取消
     private final Set<String> deletedDownloadIds = ConcurrentHashMap.newKeySet();
     private final Set<String> cancelledDownloadIds = ConcurrentHashMap.newKeySet();
+    // v0.2.13 下载暂停：外部流靠关流打断，HTTP 靠 DownloadManager.pause
+    private final Set<String> pausedDownloadIds = ConcurrentHashMap.newKeySet();
     private final Map<String, InputStream> externalDownloadStreams =
             new ConcurrentHashMap<>();
     // favicon：内存缓存 + 抓取中/失败退避
@@ -389,11 +395,18 @@ public class MainActivity extends Activity {
             settings = state.getSettings();
             downloads.clear();
             for (DownloadRecord d : state.getDownloads()) {
-                // 上次进程遗留的 RUNNING 视为失败
-                downloads.add("RUNNING".equals(d.getStatus())
-                        ? copyDownload(d, "FAILED", d.getDownloadedBytes(), null,
-                                "已中断", 0)
-                        : d);
+                // v0.2.13：遗留 RUNNING 有 partial 部分 -> 已暂停可
+                // 继续（点按 Range 续传）；一点没下到 -> 失败已中断。
+                // PAUSED 原样恢复显示。
+                long partialBytes = DownloadManager.INSTANCE
+                        .partialFile(this, d.getId()).length();
+                long have = Math.max(d.getDownloadedBytes(), partialBytes);
+                String restored = V0213Logic.INSTANCE
+                        .restoredStatus(d.getStatus(), have);
+                downloads.add(restored.equals(d.getStatus()) ? d
+                        : copyDownload(d, restored, have, null,
+                                "FAILED".equals(restored) ? "已中断" : null,
+                                0));
             }
             shortcuts = new ArrayList<>(
                     BrowserDataLogic.INSTANCE.migrateShortcuts(state.getShortcuts()));
@@ -822,7 +835,13 @@ public class MainActivity extends Activity {
                     LoadRequest request) {
                 try {
                     String uri = request.uri;
-                    if (uri != null && !uri.startsWith("http")
+                    // v0.2.13：只放行自家缓存里的上传自测页 file://，
+                    // 其他 file:// 仍按外部链接拦截
+                    boolean ownTestPage = uri != null
+                            && uri.startsWith("file://")
+                            && uri.contains("/upload-test.html");
+                    if (uri != null && !ownTestPage
+                            && !uri.startsWith("http")
                             && !uri.startsWith("about:") && !uri.startsWith("data:")) {
                         // 外部 App 链接（tel:/intent: 等）交给系统
                         try {
@@ -980,21 +999,40 @@ public class MainActivity extends Activity {
             public GeckoResult<PromptResponse> onFilePrompt(GeckoSession s,
                     FilePrompt prompt) {
                 GeckoResult<PromptResponse> result = new GeckoResult<>();
+                // 上一个选文件还没回来又来新的：先 dismiss 旧的，
+                // 不让旧 result 悬空（页面会一直等）
+                if (pendingFilePrompt != null && pendingFileResult != null) {
+                    try {
+                        pendingFileResult.complete(
+                                pendingFilePrompt.dismiss());
+                    } catch (Throwable ignored) {
+                    }
+                }
                 pendingFilePrompt = prompt;
                 pendingFileResult = result;
+                // v0.2.13：accept 里的 ".jpg" 等扩展名不是 MIME，
+                // 过滤后再给选择器；同类收窄 type，混合 */*+过滤表
+                List<String> mimes = V0213Logic.INSTANCE
+                        .validMimeTypes(prompt.mimeTypes);
                 Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
-                intent.setType("*/*");
+                intent.setType(V0213Logic.INSTANCE.intentTypeFor(mimes));
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
-                if (prompt.mimeTypes != null && prompt.mimeTypes.length > 0) {
-                    intent.putExtra(Intent.EXTRA_MIME_TYPES, prompt.mimeTypes);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                if (!mimes.isEmpty()) {
+                    intent.putExtra(Intent.EXTRA_MIME_TYPES,
+                            mimes.toArray(new String[0]));
                 }
                 if (prompt.type == FilePrompt.Type.MULTIPLE) {
                     intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                 }
+                log("[upload] 选文件 type=" + prompt.type
+                        + " mimes=" + mimes);
                 try {
                     startActivityForResult(
                             Intent.createChooser(intent, "选择文件"), REQ_FILE);
                 } catch (Exception e) {
+                    log("[upload] 打开选择器失败: " + e.getMessage());
+                    toast("打不开文件选择器");
                     result.complete(prompt.dismiss());
                     pendingFilePrompt = null;
                     pendingFileResult = null;
@@ -1394,7 +1432,7 @@ public class MainActivity extends Activity {
         applySwitchStyle(sw, V0212Logic.SWITCH_NORMAL);
     }
 
-    /** 代理页底部三开关：放大一号、开启实心红色（v0.2.12 修泛白）。 */
+    /** 代理页底部三开关：与链式同尺寸、开启实心红色（v0.2.13 改小）。 */
     private void themeProxySwitch(Switch sw) {
         themeSwitches.put(sw, V0212Logic.SWITCH_PROXY);
         applySwitchStyle(sw, V0212Logic.SWITCH_PROXY);
@@ -1421,7 +1459,8 @@ public class MainActivity extends Activity {
         sw.setThumbDrawable(solidSwitchThumb(dark));
         sw.setSwitchMinWidth(dp(V0212Logic.TRACK_WIDTH_DP));
         sw.setSwitchPadding(0);
-        float scale = V0212Logic.INSTANCE.switchScale(kind);
+        // v0.2.13：三开关与链式同尺寸（scale=1），不再放大溢出
+        float scale = V0213Logic.INSTANCE.switchScale(kind);
         sw.setScaleX(scale);
         sw.setScaleY(scale);
     }
@@ -2910,13 +2949,16 @@ public class MainActivity extends Activity {
                 subtitle = DownloadSpeedLogic.INSTANCE.progressLabel(
                         d.getDownloadedBytes(), d.getTotalBytes(),
                         d.getSpeedBytesPerSec());
+            } else if ("PAUSED".equals(d.getStatus())) {
+                subtitle = V0213Logic.INSTANCE.pausedLabel(
+                        d.getDownloadedBytes(), d.getTotalBytes());
             } else if ("DONE".equals(d.getStatus())) {
                 subtitle = "已完成 · " + DownloadSpeedLogic.INSTANCE
                         .formatBytes(d.getDownloadedBytes());
             } else {
                 subtitle = "失败" + (d.getError() != null ? " · " + d.getError() : "");
             }
-            // v0.2.8：点一下进行中下载就停止；已完成点按打开；
+            // v0.2.13：点进行中暂停、点已暂停继续；已完成点按打开；
             // 长按菜单与右侧「⋯」保留
             TextView titleView = viaRow(d.getFileName(), subtitle, "⋯",
                     v -> onDownloadTap(d));
@@ -2941,13 +2983,43 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 下载点按：进行中停止、已完成打开、其余出菜单。 */
+    /** 下载点按：进行中暂停、已暂停继续、已完成打开、其余菜单。 */
     private void onDownloadTap(DownloadRecord d) {
-        String action = V028Logic.INSTANCE.downloadTapAction(
+        String action = V0213Logic.INSTANCE.downloadTapAction(
                 d.getStatus(), d.getLocalUri() != null);
-        if ("取消下载".equals(action)) cancelDownload(d);
+        if ("暂停".equals(action)) pauseDownload(d);
+        else if ("继续下载".equals(action)) resumeDownload(d);
         else if ("打开".equals(action)) openDownloadedFile(d);
         else showDownloadMenu(d);
+    }
+
+    /** 暂停下载：置标志+关连接/流，partial 保留，状态已暂停。 */
+    private void pauseDownload(DownloadRecord d) {
+        pausedDownloadIds.add(d.getId());
+        DownloadManager.INSTANCE.pause(d.getId());
+        InputStream stream = externalDownloadStreams.remove(d.getId());
+        if (stream != null) {
+            try { stream.close(); } catch (Exception ignored) { }
+        }
+        // 线程收到暂停后会回写 PAUSED；这里先乐观显示已暂停
+        upsertDownload(copyDownload(d, "PAUSED", d.getDownloadedBytes(),
+                null, null, 0));
+        DownloadNotifier.INSTANCE.paused(this, d.getId(), d.getFileName(),
+                d.getDownloadedBytes(), d.getTotalBytes());
+        toast("已暂停");
+    }
+
+    /** 继续下载：partial 已有字节数作 Range 起点续传。 */
+    private void resumeDownload(DownloadRecord d) {
+        pausedDownloadIds.remove(d.getId());
+        cancelledDownloadIds.remove(d.getId());
+        long have = DownloadManager.INSTANCE
+                .partialFile(this, d.getId()).length();
+        DownloadRecord running = copyDownload(d, "RUNNING", have,
+                null, null, 0);
+        upsertDownload(running);
+        toast("继续下载 " + d.getFileName());
+        runHttpDownload(running, have, null);
     }
 
     /** 下载行点按挂整行+子 View（右侧「⋯」之后单独覆盖为菜单）。 */
@@ -2977,13 +3049,15 @@ public class MainActivity extends Activity {
 
     private void showDownloadMenu(DownloadRecord d) {
         java.util.List<String> items = new ArrayList<>(
-                V025Logic.INSTANCE.downloadMenuActions(
+                V0213Logic.INSTANCE.downloadMenuActions(
                         d.getStatus(), d.getLocalUri() != null));
         dialogBuilder()
                 .setTitle(d.getFileName())
                 .setItems(items.toArray(new String[0]), (dlg, which) -> {
                     String action = items.get(which);
                     if ("打开".equals(action)) openDownloadedFile(d);
+                    else if ("暂停".equals(action)) pauseDownload(d);
+                    else if ("继续下载".equals(action)) resumeDownload(d);
                     else if ("取消下载".equals(action)) cancelDownload(d);
                     else if ("删除".equals(action)) deleteDownload(d);
                 })
@@ -2992,6 +3066,8 @@ public class MainActivity extends Activity {
 
     private void cancelDownload(DownloadRecord d) {
         cancelledDownloadIds.add(d.getId());
+        pausedDownloadIds.remove(d.getId());
+        DownloadManager.INSTANCE.partialFile(this, d.getId()).delete();
         DownloadManager.INSTANCE.cancel(d.getId());
         InputStream stream = externalDownloadStreams.remove(d.getId());
         if (stream != null) {
@@ -3004,8 +3080,11 @@ public class MainActivity extends Activity {
     }
 
     private void deleteDownload(DownloadRecord d) {
-        if (V022Logic.INSTANCE.canCancelDownload(d.getStatus())) {
+        if (V022Logic.INSTANCE.canCancelDownload(d.getStatus())
+                || "PAUSED".equals(d.getStatus())) {
             cancelledDownloadIds.add(d.getId());
+            pausedDownloadIds.remove(d.getId());
+            DownloadManager.INSTANCE.partialFile(this, d.getId()).delete();
             DownloadManager.INSTANCE.cancel(d.getId());
             InputStream stream = externalDownloadStreams.remove(d.getId());
             if (stream != null) {
@@ -3103,7 +3182,7 @@ public class MainActivity extends Activity {
         listFooter.addView(grayBar());
         listFooter.addView(columns, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(V0211Logic.PROXY_FOOTER_COLUMNS_DP)));
+                dp(V0213Logic.PROXY_FOOTER_COLUMNS_DP)));
         // v0.2.12：进代理页自动测已开侧延迟（过期/从未测才测，
         // 本方法被测速回调重建调用时 busy/签名守卫防重复触发）
         maybeAutoMeasureLatency(false);
@@ -3111,7 +3190,7 @@ public class MainActivity extends Activity {
 
     /**
      * 代理页底部一列：上行开关（+本侧延迟，订阅列无），下行名字。
-     * 开关放大红色（themeProxySwitch），名字点按切页，当前页名字
+     * 开关与链式同尺寸红色（themeProxySwitch），名字点按切页，当前页名字
      * 强调色加粗。side=null 表示订阅列。
      */
     private LinearLayout proxyColumn(String title, String key, ProxySide side) {
@@ -3159,7 +3238,8 @@ public class MainActivity extends Activity {
             topRow.addView(latency);
         }
         column.addView(topRow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(V0213Logic.PROXY_SWITCH_ROW_DP)));
 
         TextView name = new TextView(this);
         name.setText(title);
@@ -3169,7 +3249,7 @@ public class MainActivity extends Activity {
         themeText(name, selected
                 ? V023Logic.ROLE_ACCENT : V023Logic.ROLE_MUTED);
         name.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-        name.setPadding(0, dp(2), 0, dp(8));
+        name.setPadding(0, dp(2), 0, dp(4));
         name.setOnClickListener(v -> {
             proxyTab = key;
             showProxyPage();
@@ -3725,6 +3805,8 @@ public class MainActivity extends Activity {
         }
         viaSection("关于");
         viaRow("zz", "火狐引擎 · v" + VERSION, null, null);
+        viaRow("上传自测", "选图验证网页能否读到文件", null,
+                v -> openUploadTestPage());
         viaRow("日志", null, null, v -> {
             refreshLog();
             showPage(logPage);
@@ -4161,7 +4243,9 @@ public class MainActivity extends Activity {
         upsertDownload(record);
         toast("开始下载 " + fileName);
         if (response.body != null) externalDownloadStreams.put(id, response.body);
-        // body 是 Gecko 已走代理拉到的流，直接落盘（不二次请求丢 Cookie）
+        // body 是 Gecko 已走代理拉到的流，写 partial（不二次请求
+        // 丢 Cookie）；v0.2.13 暂停保留 partial，继续时用原 URL
+        // + Range 续（无 Cookie，服务器拒了如实提示、保留已暂停）
         new Thread(() -> {
             SpeedTrackerWrap tracker = new SpeedTrackerWrap();
             try {
@@ -4180,14 +4264,25 @@ public class MainActivity extends Activity {
                 DownloadNotifier.INSTANCE.finished(this, id, fileName, true);
                 handler.post(() -> toast("下载完成 " + fileName));
             } catch (Throwable e) {
-                boolean cancelled = cancelledDownloadIds.contains(id)
-                        || V022Logic.INSTANCE.isCancelledError(e.getMessage());
-                log("[download] " + (cancelled ? "已取消 " : "失败 ")
-                        + hostOf(url) + "：" + e.getMessage());
-                upsertDownload(copyDownload(record, "FAILED", tracker.downloaded,
-                        null, cancelled ? "已取消" : e.getMessage(), 0));
-                if (!cancelled) {
-                    DownloadNotifier.INSTANCE.finished(this, id, fileName, false);
+                if (pausedDownloadIds.contains(id)) {
+                    log("[download] 已暂停 " + hostOf(url));
+                    upsertDownload(copyDownload(record, "PAUSED",
+                            tracker.downloaded, null, null, 0));
+                    DownloadNotifier.INSTANCE.paused(this, id, fileName,
+                            tracker.downloaded, record.getTotalBytes());
+                } else {
+                    boolean cancelled = cancelledDownloadIds.contains(id)
+                            || V022Logic.INSTANCE
+                                    .isCancelledError(e.getMessage());
+                    log("[download] " + (cancelled ? "已取消 " : "失败 ")
+                            + hostOf(url) + "：" + e.getMessage());
+                    upsertDownload(copyDownload(record, "FAILED",
+                            tracker.downloaded, null,
+                            cancelled ? "已取消" : e.getMessage(), 0));
+                    if (!cancelled) {
+                        DownloadNotifier.INSTANCE.finished(
+                                this, id, fileName, false);
+                    }
                 }
             } finally {
                 externalDownloadStreams.remove(id);
@@ -4210,21 +4305,23 @@ public class MainActivity extends Activity {
         void onProgress(long downloaded);
     }
 
-    private String saveStreamToDownloads(String id, InputStream input, String fileName,
-            String mime, ProgressSink sink) throws Exception {
-        Uri collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
-        if (mime != null) values.put(MediaStore.Downloads.MIME_TYPE, mime);
-        values.put(MediaStore.Downloads.IS_PENDING, 1);
-        Uri uri = getContentResolver().insert(collection, values);
-        if (uri == null) throw new IllegalStateException("无法创建下载文件");
+    /**
+     * 外部响应流写 partial 文件（暂停保留、继续 Range 续），
+     * 写完移入 Download 目录。暂停靠关流打断读 + 标志判定，
+     * 抛异常由调用方归类 PAUSED，partial 不删。
+     */
+    private String saveStreamToDownloads(String id, InputStream input,
+            String fileName, String mime, ProgressSink sink) throws Exception {
+        File partial = DownloadManager.INSTANCE.partialFile(this, id);
         long downloaded = 0;
         long lastReport = 0;
-        try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+        try (OutputStream out = new FileOutputStream(partial)) {
             byte[] buffer = new byte[64 * 1024];
             int read;
             while ((read = input.read(buffer)) >= 0) {
+                if (pausedDownloadIds.contains(id)) {
+                    throw new IllegalStateException("下载已暂停");
+                }
                 if (cancelledDownloadIds.contains(id)) {
                     throw new IllegalStateException("下载已取消");
                 }
@@ -4236,15 +4333,12 @@ public class MainActivity extends Activity {
                     sink.onProgress(downloaded);
                 }
             }
-        } catch (Exception e) {
-            getContentResolver().delete(uri, null, null);
-            throw e;
+            out.flush();
         }
-        ContentValues done = new ContentValues();
-        done.put(MediaStore.Downloads.IS_PENDING, 0);
-        getContentResolver().update(uri, done, null, null);
         sink.onProgress(downloaded);
-        return uri.toString();
+        String finalName = fileName;
+        return DownloadManager.INSTANCE.movePartialToDownloads(
+                this, partial, finalName, mime);
     }
 
     /** 长按下载：经 ProxyHttp 走内核（fail-closed），同 z。 */
@@ -4255,14 +4349,36 @@ public class MainActivity extends Activity {
                 "RUNNING", System.currentTimeMillis(), null, mime, null, 0);
         upsertDownload(record);
         toast("开始下载 " + fileName);
+        runHttpDownload(record, 0, referer);
+    }
+
+    /**
+     * HTTP 下载/继续共用：resumeFrom>0 带 Range 续传 partial。
+     * 暂停抛 PausedException -> PAUSED 保留 partial；服务器不
+     * 支持 Range 经 onNotice 提示从头；续传失败保留 PAUSED
+     * 可重试（不假装成功），新下载失败 FAILED。
+     */
+    private void runHttpDownload(DownloadRecord record, long resumeFrom,
+            String referer) {
+        String id = record.getId();
+        String url = record.getUrl();
+        String mime = record.getMimeType();
         new Thread(() -> {
             SpeedTrackerWrap tracker = new SpeedTrackerWrap();
+            tracker.downloaded = resumeFrom;
             try {
-                DownloadManager.Result result = DownloadManager.INSTANCE.download(
+                DownloadManager.Result result =
+                        DownloadManager.INSTANCE.download(
                         this, id, url, proxy.appRoute(),
-                        UserAgentPreset.Companion.fromName(settings.getUserAgentPreset())
+                        UserAgentPreset.Companion
+                                .fromName(settings.getUserAgentPreset())
                                 .getFixedUa(),
-                        null, referer, mime,
+                        null, referer, mime, resumeFrom,
+                        notice -> {
+                            log("[download] " + notice + " " + hostOf(url));
+                            handler.post(() -> toast(notice));
+                            return kotlin.Unit.INSTANCE;
+                        },
                         (downloaded, total, name) -> {
                             long speed = tracker.update(downloaded);
                             upsertDownload(new DownloadRecord(id, name, url,
@@ -4280,15 +4396,35 @@ public class MainActivity extends Activity {
                 DownloadNotifier.INSTANCE.finished(this, id,
                         result.getFileName(), true);
                 handler.post(() -> toast("下载完成 " + result.getFileName()));
+            } catch (DownloadManager.PausedException e) {
+                log("[download] 已暂停 " + hostOf(url));
+                upsertDownload(copyDownload(record, "PAUSED",
+                        e.getDownloadedBytes(), null, null, 0));
+                DownloadNotifier.INSTANCE.paused(this, id,
+                        record.getFileName(), e.getDownloadedBytes(),
+                        record.getTotalBytes());
             } catch (Throwable e) {
                 boolean cancelled = cancelledDownloadIds.contains(id)
                         || V022Logic.INSTANCE.isCancelledError(e.getMessage());
                 log("[download] " + (cancelled ? "已取消 " : "失败 ")
                         + hostOf(url) + "：" + e.getMessage());
-                upsertDownload(copyDownload(record, "FAILED", tracker.downloaded,
-                        null, cancelled ? "已取消" : e.getMessage(), 0));
-                if (!cancelled) {
-                    DownloadNotifier.INSTANCE.finished(this, id, fileName, false);
+                if (!cancelled && resumeFrom > 0) {
+                    // 续传失败：保留已暂停+partial，可再点继续重试
+                    upsertDownload(copyDownload(record, "PAUSED",
+                            tracker.downloaded, null,
+                            "继续失败：" + e.getMessage(), 0));
+                    DownloadNotifier.INSTANCE.paused(this, id,
+                            record.getFileName(), tracker.downloaded,
+                            record.getTotalBytes());
+                    handler.post(() -> toast("继续下载失败，已保留暂停"));
+                } else {
+                    upsertDownload(copyDownload(record, "FAILED",
+                            tracker.downloaded, null,
+                            cancelled ? "已取消" : e.getMessage(), 0));
+                    if (!cancelled) {
+                        DownloadNotifier.INSTANCE.finished(
+                                this, id, record.getFileName(), false);
+                    }
                 }
             }
         }, "download").start();
@@ -4728,27 +4864,163 @@ public class MainActivity extends Activity {
             }
         } else if (requestCode == REQ_FILE) {
             if (pendingFilePrompt != null && pendingFileResult != null) {
+                GeckoSession.PromptDelegate.FilePrompt prompt =
+                        pendingFilePrompt;
+                GeckoResult<GeckoSession.PromptDelegate.PromptResponse>
+                        result = pendingFileResult;
+                pendingFilePrompt = null;
+                pendingFileResult = null;
                 if (resultCode == RESULT_OK && data != null) {
                     List<Uri> uris = new ArrayList<>();
                     if (data.getClipData() != null) {
-                        for (int i = 0; i < data.getClipData().getItemCount(); i++) {
-                            uris.add(data.getClipData().getItemAt(i).getUri());
+                        for (int i = 0;
+                                i < data.getClipData().getItemCount(); i++) {
+                            Uri u = data.getClipData().getItemAt(i).getUri();
+                            if (u != null) uris.add(u);
                         }
-                    } else if (data.getData() != null) {
+                    }
+                    if (uris.isEmpty() && data.getData() != null) {
                         uris.add(data.getData());
                     }
                     if (!uris.isEmpty()) {
-                        pendingFileResult.complete(pendingFilePrompt.confirm(
-                                this, uris.toArray(new Uri[0])));
+                        // v0.2.13 根因修复：不能把相册 content Uri
+                        // 直接 confirm 给 Gecko——它内部查 _data 列
+                        // 解析路径，现代安卓解析为 null，页面拿到
+                        // 空文件发送转圈。先复制到 App 缓存再
+                        // confirm 缓存 file Uri（路径必可读）。
+                        copyUploadsThenConfirm(prompt, result, uris);
                     } else {
-                        pendingFileResult.complete(pendingFilePrompt.dismiss());
+                        log("[upload] 选择器未返回文件");
+                        result.complete(prompt.dismiss());
                     }
                 } else {
-                    pendingFileResult.complete(pendingFilePrompt.dismiss());
+                    log("[upload] 用户取消选文件");
+                    result.complete(prompt.dismiss());
                 }
-                pendingFilePrompt = null;
-                pendingFileResult = null;
+            } else {
+                log("[upload] 选文件结果回来但 prompt 已丢失"
+                        + "（Activity 重建？）");
             }
+        }
+    }
+
+    /**
+     * v0.2.13 上传修复：把选择器返回的 content Uri 流复制到
+     * cacheDir/upload-cache/（保留原文件名），再 confirm 缓存
+     * file Uri。后台线程复制（大图不阻塞），主线程回 confirm。
+     * 全部失败 dismiss+提示；部分失败 confirm 成功的并提示。
+     * 日志只记 mime/大小/成败，不记内容与完整路径。
+     */
+    private void copyUploadsThenConfirm(
+            GeckoSession.PromptDelegate.FilePrompt prompt,
+            GeckoResult<GeckoSession.PromptDelegate.PromptResponse> result,
+            List<Uri> uris) {
+        new Thread(() -> {
+            List<Uri> files = new ArrayList<>();
+            int failed = 0;
+            try {
+                File dir = new File(getCacheDir(),
+                        V0213Logic.UPLOAD_CACHE_DIR);
+                if (!dir.exists()) dir.mkdirs();
+                cleanStaleUploadCache(dir);
+                for (Uri uri : uris) {
+                    try {
+                        files.add(Uri.fromFile(copyOneUpload(dir, uri)));
+                    } catch (Throwable e) {
+                        failed++;
+                        log("[upload] 复制失败 mime="
+                                + getContentResolver().getType(uri)
+                                + " : " + e.getMessage());
+                    }
+                }
+            } catch (Throwable e) {
+                log("[upload] 缓存目录失败: " + e.getMessage());
+            }
+            int failedCount = failed;
+            handler.post(() -> {
+                if (files.isEmpty()) {
+                    toast("文件读取失败，换一张图再试");
+                    result.complete(prompt.dismiss());
+                } else {
+                    if (failedCount > 0) {
+                        toast(failedCount + " 个文件读取失败");
+                    }
+                    log("[upload] confirm 缓存文件 " + files.size()
+                            + " 个，失败 " + failedCount + " 个");
+                    result.complete(prompt.confirm(this,
+                            files.toArray(new Uri[0])));
+                }
+            });
+        }, "upload-copy").start();
+    }
+
+    /** 复制一个选中文件到缓存，返回缓存 File；失败抛异常。 */
+    private File copyOneUpload(File dir, Uri uri) throws Exception {
+        String mime = getContentResolver().getType(uri);
+        String name = V0213Logic.INSTANCE.sanitizeFileName(
+                queryDisplayName(uri), mime, System.currentTimeMillis());
+        File out = new File(dir, name);
+        for (int i = 1; out.exists(); i++) {
+            out = new File(dir,
+                    V0213Logic.INSTANCE.dedupeFileName(name, i));
+        }
+        long bytes;
+        try (InputStream in = getContentResolver().openInputStream(uri);
+             OutputStream os = new FileOutputStream(out)) {
+            if (in == null) throw new java.io.IOException("打不开文件流");
+            bytes = V0213Logic.INSTANCE.copyStream(in, os);
+        } catch (Throwable e) {
+            out.delete();
+            throw e instanceof Exception ? (Exception) e
+                    : new java.io.IOException(String.valueOf(e));
+        }
+        if (bytes <= 0) {
+            out.delete();
+            throw new java.io.IOException("文件为空");
+        }
+        log("[upload] 已复制 mime=" + mime + " 大小=" + bytes);
+        return out;
+    }
+
+    /** 查选择器文件的原文件名，查不到返回 null（用 MIME 补名）。 */
+    private String queryDisplayName(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri,
+                new String[]{OpenableColumns.DISPLAY_NAME},
+                null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) return c.getString(idx);
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /** 清理超过 24h 的上传缓存副本，不动刚复制的。 */
+    private void cleanStaleUploadCache(File dir) {
+        File[] old = dir.listFiles();
+        if (old == null) return;
+        long cutoff = System.currentTimeMillis()
+                - V0213Logic.UPLOAD_CACHE_STALE_MS;
+        for (File f : old) {
+            if (f.isFile() && f.lastModified() < cutoff) f.delete();
+        }
+    }
+
+    /**
+     * 上传自测页：本地 HTML 写缓存后 file:// 打开，选图后页面
+     * FileReader 真读显示名字/大小/类型，验证上传链路通不通。
+     */
+    private void openUploadTestPage() {
+        try {
+            File page = new File(getCacheDir(), "upload-test.html");
+            Files.write(page.toPath(),
+                    V0213Logic.INSTANCE.uploadTestHtml()
+                            .getBytes(StandardCharsets.UTF_8));
+            newTab(Uri.fromFile(page).toString(), false, false);
+        } catch (Throwable e) {
+            log("[upload] 自测页打开失败: " + e.getMessage());
+            toast("自测页打开失败");
         }
     }
 

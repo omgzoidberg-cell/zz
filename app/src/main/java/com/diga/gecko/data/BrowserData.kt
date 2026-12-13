@@ -97,7 +97,7 @@ data class TabRecord(
 )
 
 /**
- * 一条下载记录。[status] 取 "RUNNING" / "DONE" / "FAILED"。
+ * 一条下载记录。[status] 取 "RUNNING" / "PAUSED" / "DONE" / "FAILED"。
  * [totalBytes] 为 -1 表示总大小未知；[localUri] 为落盘后的文件 URI 字符串，未完成时为 null。
  */
 data class DownloadRecord(
@@ -119,6 +119,7 @@ data class DownloadRecord(
         const val STATUS_RUNNING = "RUNNING"
         const val STATUS_DONE = "DONE"
         const val STATUS_FAILED = "FAILED"
+        const val STATUS_PAUSED = "PAUSED"
     }
 }
 

@@ -81,6 +81,30 @@ object DownloadNotifier {
         runCatching { manager.notify(notificationId(downloadId), builder.build()) }
     }
 
+    /** 已暂停通知：与列表一致显示「已暂停」+进度，不 ongoing。 */
+    fun paused(
+        context: Context,
+        downloadId: String,
+        fileName: String,
+        downloadedBytes: Long,
+        totalBytes: Long,
+    ) {
+        val manager = manager(context) ?: return
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle(fileName)
+            .setContentText(V0213Logic.pausedLabel(downloadedBytes, totalBytes))
+            .setOngoing(false)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(contentIntent(context))
+        if (totalBytes > 0) {
+            val percent = (downloadedBytes * 100 / totalBytes)
+                .toInt().coerceIn(0, 100)
+            builder.setProgress(100, percent, false)
+        }
+        runCatching { manager.notify(notificationId(downloadId), builder.build()) }
+    }
+
     fun finished(context: Context, downloadId: String, fileName: String, ok: Boolean) {
         val manager = manager(context) ?: return
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)

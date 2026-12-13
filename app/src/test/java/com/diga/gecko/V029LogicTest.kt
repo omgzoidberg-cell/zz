@@ -36,7 +36,7 @@ class V029LogicTest {
         // 内容区显式 weight、页脚显式高度
         assertTrue(src.contains("V029Logic.LIST_CONTENT_WEIGHT"))
         // v0.2.11 起页脚改三列固定高度（开关在名字上方），规格见 V0211Logic
-        assertTrue(src.contains("dp(V0211Logic.PROXY_FOOTER_COLUMNS_DP)"))
+        assertTrue(src.contains("dp(V0213Logic.PROXY_FOOTER_COLUMNS_DP)"))
         // 模式/国内国外/本地节点/重连/底部三页都在代理页构建路径里
         for (s in listOf("buildSideTab", "本地节点", "重连内核",
                 "proxyColumn(\"系统\"", "proxyColumn(\"浏览器\"",

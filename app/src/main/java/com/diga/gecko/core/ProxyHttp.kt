@@ -83,11 +83,13 @@ object ProxyHttp {
         userAgent: String? = null,
         cookie: String? = null,
         referer: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
         connectTimeoutMs: Int = 15_000,
         readTimeoutMs: Int = 30_000,
         onSocket: (Socket?) -> Unit = {},
     ): Response = openRequest(
         url = url, route = route, method = "GET", userAgent = userAgent,
+        extraHeaders = extraHeaders,
         cookie = cookie, referer = referer,
         connectTimeoutMs = connectTimeoutMs, readTimeoutMs = readTimeoutMs,
         onSocket = onSocket,
@@ -147,7 +149,17 @@ object ProxyHttp {
                         append("User-Agent: ").append(sanitizeHeader(userAgent)).append("\r\n")
                     }
                     append("Accept: */*\r\n")
-                    append("Accept-Encoding: gzip\r\n")
+                    // Range 续传必须 identity：gzip 字节偏移与文件偏移对不上
+                    append(
+                        if (extraHeaders.keys.any {
+                                it.equals("Range", true)
+                            }
+                        ) {
+                            "Accept-Encoding: identity\r\n"
+                        } else {
+                            "Accept-Encoding: gzip\r\n"
+                        },
+                    )
                     val cookie = currentCookie
                     if (!cookie.isNullOrBlank()) {
                         append("Cookie: ").append(sanitizeHeader(cookie)).append("\r\n")
