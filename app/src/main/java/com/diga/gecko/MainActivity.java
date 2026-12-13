@@ -1,0 +1,4972 @@
+package com.diga.gecko;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Color;
+import android.graphics.Insets;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.net.Uri;
+import android.net.VpnService;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.MediaStore;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.view.DisplayCutout;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import com.diga.gecko.core.AdBlock;
+import com.diga.gecko.core.AutoTranslateLogic;
+import com.diga.gecko.core.BoxVpnService;
+import com.diga.gecko.core.BridgeExtension;
+import com.diga.gecko.core.ConnectionStatus;
+import com.diga.gecko.core.DownloadLogic;
+import com.diga.gecko.core.DownloadManager;
+import com.diga.gecko.core.DownloadNotifier;
+import com.diga.gecko.core.DownloadSpeedLogic;
+import com.diga.gecko.core.ProxyHttp;
+import com.diga.gecko.core.ProxyManager;
+import com.diga.gecko.core.ProxyRoute;
+import com.diga.gecko.core.ProxySide;
+import com.diga.gecko.core.QrContent;
+import com.diga.gecko.core.QrContentLogic;
+import com.diga.gecko.core.QrEncoder;
+import com.diga.gecko.core.ServiceState;
+import com.diga.gecko.core.DownloadSpeedTracker;
+import com.diga.gecko.core.FaviconLogic;
+import com.diga.gecko.core.NodeEditLogic;
+import com.diga.gecko.core.TranslateLogic;
+import com.diga.gecko.core.UrlNormalizer;
+import com.diga.gecko.core.UserAgentPreset;
+import com.diga.gecko.core.V022Logic;
+import com.diga.gecko.core.V023Logic;
+import com.diga.gecko.core.V024Logic;
+import com.diga.gecko.core.V025Logic;
+import com.diga.gecko.core.V026Logic;
+import com.diga.gecko.core.V027Logic;
+import com.diga.gecko.core.V028Logic;
+import com.diga.gecko.core.V029Logic;
+import com.diga.gecko.core.V0210Logic;
+import com.diga.gecko.core.V0211Logic;
+import com.diga.gecko.core.V0212Logic;
+import com.diga.gecko.data.Bookmark;
+import com.diga.gecko.data.BrowserDataLogic;
+import com.diga.gecko.data.BrowserSettings;
+import com.diga.gecko.data.BrowserState;
+import com.diga.gecko.data.BrowserStore;
+import com.diga.gecko.data.DownloadRecord;
+import com.diga.gecko.data.HistoryEntry;
+import com.diga.gecko.data.HomeShortcut;
+import com.diga.gecko.data.NodeProfile;
+import com.diga.gecko.data.NodeStore;
+import com.diga.gecko.data.RouteMode;
+import com.diga.gecko.data.SearchEngine;
+import com.diga.gecko.data.TabRecord;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.mozilla.geckoview.AllowOrDeny;
+import org.mozilla.geckoview.GeckoResult;
+import org.mozilla.geckoview.GeckoRuntime;
+import org.mozilla.geckoview.GeckoRuntimeSettings;
+import org.mozilla.geckoview.GeckoSession;
+import org.mozilla.geckoview.GeckoSessionSettings;
+import org.mozilla.geckoview.GeckoView;
+import org.mozilla.geckoview.MediaSession;
+import org.mozilla.geckoview.StorageController;
+import org.mozilla.geckoview.WebRequestError;
+import org.mozilla.geckoview.WebResponse;
+
+import java.io.File;
+import java.io.FileWriter;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * 火狐版（zz）v0.2.12：GeckoView 引擎 + sing-box 双开关，z 功能搬运版。
+ * Gecko prefs 静态指向固定本地 mixed 端口（SOCKS5 远程 DNS），内核常驻：
+ * 浏览器关=direct、开=浏览器侧节点、只开系统=接管系统侧（fail-closed）。
+ * 翻译/广告拦截经内置扩展桥（BridgeExtension），App 自发请求统一走
+ * ProxyRoute.Socks(mixedPort)，内核挂了自然失败，绝不直连回退。
+ */
+public class MainActivity extends Activity {
+
+    private static final int BLUE = 0xFF007AFF;
+    private static final int GRAY = 0xFF8E8E93;
+    private static final int DIVIDER = 0xFFE5E5EA;
+    private static final int REQ_VPN = 42;
+    private static final int REQ_QR = 43;
+    private static final int REQ_FILE = 44;
+    private static final int REQ_CAMERA = 45;
+    private static final String HOME = "https://www.google.com/";
+    private static final String VERSION = "0.2.12";
+
+    private ProxyManager proxy;
+    private BrowserStore browserStore;
+    private GeckoRuntime runtime;
+    private BridgeExtension bridge;
+    private boolean bridgeReady = false;
+
+    // 浏览器数据（Java 侧可变镜像，save 时组装 BrowserState）
+    private final List<Bookmark> bookmarks = new ArrayList<>();
+    private final List<HistoryEntry> history = new ArrayList<>();
+    private BrowserSettings settings = new BrowserSettings(
+            SearchEngine.GOOGLE, false, "ANDROID", 100, true, 0,
+            new ArrayList<>(), 0, "", "", new ArrayList<>(), new ArrayList<>(),
+            true, -1f, 0.75f, true, -1f, 0.62f, true,
+            new java.util.HashMap<>(), true);
+    private final List<DownloadRecord> downloads = new ArrayList<>();
+    private final Map<String, DownloadSpeedTracker> speedTrackers = new ConcurrentHashMap<>();
+    private List<HomeShortcut> shortcuts = new ArrayList<>();
+    private final List<TabRecord> recentlyClosed = new ArrayList<>();
+
+    private static class Tab {
+        String id = UUID.randomUUID().toString();
+        GeckoSession session;
+        // v0.2.7：弹窗标签的 session 已交给 Gecko 由它 open，
+        // 我们绝不能再 open/loadUri（已打开实例返回 Gecko 必崩，
+        // 见 V027Logic）。关闭/崩溃后随 session 一起重置。
+        boolean sessionHandedToGecko;
+        String url = HOME;
+        String title = "Google";
+        boolean canBack;
+        boolean canForward;
+        boolean incognito;
+        boolean home = true;
+        boolean translated;
+        boolean translating;
+        MediaSession mediaSession;
+        boolean mediaPlaying;
+        int scrollY; // 下拉刷新判顶（ScrollDelegate 回调）
+    }
+
+    private final List<Tab> tabs = new ArrayList<>();
+    private int activeTab = 0;
+
+    // 页面容器
+    private FrameLayout root;
+    private LinearLayout browserPage;
+    private FrameLayout contentFrame;
+    private GeckoView geckoView;
+    private ScrollView homePage;
+    private LinearLayout homeContent;
+    private LinearLayout listPage;
+    private LinearLayout listHeader;
+    private ScrollView listScroll;
+    private LinearLayout listContent;
+    private LinearLayout listFooter;
+    private String currentListKind = "";
+    private ScrollView logPage;
+    private TextView logText;
+    private LinearLayout errorPage;
+    private TextView errorText;
+    private EditText addressBar;
+    private TextView starButton;
+    private LinearLayout suggestBox;
+    private ProgressBar progress;
+    private LinearLayout findBar;
+    private EditText findInput;
+    private TextView translateFab;
+    private TextView vpnFab;
+    // 下载取消/删除：已删 id 防线程回写复活，外部流可关流取消
+    private final Set<String> deletedDownloadIds = ConcurrentHashMap.newKeySet();
+    private final Set<String> cancelledDownloadIds = ConcurrentHashMap.newKeySet();
+    private final Map<String, InputStream> externalDownloadStreams =
+            new ConcurrentHashMap<>();
+    // favicon：内存缓存 + 抓取中/失败退避
+    private final Map<String, Bitmap> faviconCache = new ConcurrentHashMap<>();
+    private final Set<String> faviconInFlight = ConcurrentHashMap.newKeySet();
+    private final Map<String, Long> faviconFailAt = new ConcurrentHashMap<>();
+    private TextView edgeHint;
+    private TextView pullRefreshHint;
+    // v0.2.10 下拉刷新内部滚动状态：扩展桥上报触点下容器还能否上滚。
+    // 手势状态放字段里，桥回调到达时能重置下拉起点（滚到顶后须再拉满）。
+    private boolean pullTracking = false;
+    private float pullStartX = 0f;
+    private float pullStartY = 0f;
+    private float pullLastMoveY = 0f;
+    private long pullGestureStartMs = 0L;
+    private boolean pullInnerCanScrollUp = false;
+    private long pullInnerReportAtMs = 0L;
+    private String pullInnerReportUrl = "";
+
+    private final StringBuilder appLog = new StringBuilder();
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private int lastRevoke = 0;
+    private String proxyTab = "browser"; // system / browser / subscription
+    private boolean qrForNodeImport = false; // 代理页扫码导入节点（v0.2.4）
+    private final Set<String> expandedKeys = new HashSet<>();
+    // v0.2.11 分侧延迟：系统/浏览器各一份，双开不同节点不测串
+    private Long browserLatencyMs = null;
+    private boolean browserLatencyBusy = false;
+    private Long systemLatencyMs = null;
+    private boolean systemLatencyBusy = false;
+    // v0.2.12 延迟自动测：分侧签名+上次自动测时间，防重复测/耗电
+    private String browserLatencySignature = null;
+    private long browserLatencyAutoAtMs = 0L;
+    private String systemLatencySignature = null;
+    private long systemLatencyAutoAtMs = 0L;
+    private boolean fullscreen = false;
+    // 深色显式角色注册表（v0.2.3，替代按颜色值遍历换色）
+    private final WeakHashMap<View, Integer> themeBgRoles = new WeakHashMap<>();
+    private final WeakHashMap<View, Integer> themeGradientRoles = new WeakHashMap<>();
+    private final WeakHashMap<TextView, Integer> themeTextRoles = new WeakHashMap<>();
+    private final WeakHashMap<EditText, Boolean> themeInputs = new WeakHashMap<>();
+    private final WeakHashMap<Switch, Integer> themeSwitches = new WeakHashMap<>();
+    // 耗电：前台标记 + 历史落盘去抖
+    private boolean foreground = false;
+    private boolean historySaveScheduled = false;
+    private final Runnable historySaveRunnable = () -> {
+        historySaveScheduled = false;
+        saveBrowserData();
+    };
+
+    // 翻译缓存（落盘 translate-cache.json）
+    private final LinkedHashMap<String, String> translateCache = new LinkedHashMap<>();
+    private final TranslateLogic.ChannelCooldown channelCooldown =
+            new TranslateLogic.ChannelCooldown(90_000);
+    private final Map<String, Tab> pendingTranslate = new ConcurrentHashMap<>();
+    private final Map<String, JSONArray> pendingSegments = new ConcurrentHashMap<>();
+
+    // 广告规则（内置 + 更新落盘 ad-rules.txt）
+    private Set<String> adDomains = new HashSet<>();
+
+    // 文件上传待确认
+    private GeckoSession.PromptDelegate.FilePrompt pendingFilePrompt;
+    private GeckoResult<GeckoSession.PromptDelegate.PromptResponse> pendingFileResult;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        proxy = new ProxyManager(this);
+        browserStore = new BrowserStore(new File(getFilesDir(), "browser.json"));
+        loadBrowserData();
+        loadTranslateCache();
+        loadAdDomains();
+        lastRevoke = ServiceState.INSTANCE.getRevokeCounter().getValue();
+
+        root = new FrameLayout(this);
+        themeBg(root, V023Logic.ROLE_BG);
+        applySystemBarInsets(root);
+        setContentView(root);
+
+        buildBrowserPage();
+        buildListPage();
+        buildLogPage();
+        buildErrorPage();
+        applyTheme();
+        showPage(browserPage);
+        refreshHome();
+        updateFabs();
+
+        boolean systemOn = proxy.getSystemEnabled();
+        if (systemOn && VpnService.prepare(this) == null) {
+            startVpnService();
+        }
+        applyCoreThen(() -> {
+            initGecko();
+            handleViewIntent(getIntent());
+        });
+        maybeAutoUpdateSubscriptions();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleViewIntent(intent);
+    }
+
+    private void handleViewIntent(Intent intent) {
+        if (intent == null || runtime == null) return;
+        Uri data = intent.getData();
+        if (data != null && ("http".equals(data.getScheme())
+                || "https".equals(data.getScheme()))) {
+            openUrlNewTab(data.toString(), false);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        foreground = true;
+        syncSessionActive();
+        handler.removeCallbacks(this::pollRevoke);
+        handler.postDelayed(this::pollRevoke, V023Logic.REVOKE_POLL_MS);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        foreground = false;
+        // 耗电：后台停轮询、冻结当前标签（媒体播放中除外）、刷历史落盘
+        handler.removeCallbacks(this::pollRevoke);
+        syncSessionActive();
+        if (historySaveScheduled) {
+            handler.removeCallbacks(historySaveRunnable);
+            historySaveScheduled = false;
+        }
+        persistTabs();
+    }
+
+    /** 后台标签冻结：只有当前标签（或媒体播放中）保持 active。 */
+    private void syncSessionActive() {
+        Tab current = currentTab();
+        for (Tab t : tabs) {
+            if (t.session == null) continue;
+            boolean active = t.mediaPlaying || (foreground && t == current);
+            try {
+                t.session.setActive(active);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 数据
+
+    private void loadBrowserData() {
+        try {
+            BrowserState state = browserStore.load();
+            bookmarks.clear();
+            bookmarks.addAll(state.getBookmarks());
+            history.clear();
+            history.addAll(state.getHistory());
+            settings = state.getSettings();
+            downloads.clear();
+            for (DownloadRecord d : state.getDownloads()) {
+                // 上次进程遗留的 RUNNING 视为失败
+                downloads.add("RUNNING".equals(d.getStatus())
+                        ? copyDownload(d, "FAILED", d.getDownloadedBytes(), null,
+                                "已中断", 0)
+                        : d);
+            }
+            shortcuts = new ArrayList<>(
+                    BrowserDataLogic.INSTANCE.migrateShortcuts(state.getShortcuts()));
+            recentlyClosed.clear();
+            recentlyClosed.addAll(state.getRecentlyClosed());
+            // 恢复标签（无痕不落盘，BrowserStore 已过滤）
+            for (TabRecord rec : state.getTabs()) {
+                Tab tab = new Tab();
+                tab.id = rec.getId();
+                tab.url = rec.getUrl();
+                tab.title = rec.getTitle().isEmpty() ? rec.getUrl() : rec.getTitle();
+                tab.home = false;
+                tabs.add(tab);
+                if (rec.getId().equals(state.getActiveTabId())) {
+                    activeTab = tabs.size() - 1;
+                }
+            }
+        } catch (Throwable e) {
+            log("[data] 读取浏览器数据失败：" + e.getMessage());
+        }
+        if (tabs.isEmpty()) {
+            Tab tab = new Tab();
+            tabs.add(tab);
+            activeTab = 0;
+        }
+    }
+
+    private DownloadRecord copyDownload(DownloadRecord d, String status,
+            long downloaded, String localUri, String error, long speed) {
+        return new DownloadRecord(d.getId(), d.getFileName(), d.getUrl(),
+                d.getTotalBytes(), downloaded, status, d.getCreatedAt(),
+                localUri != null ? localUri : d.getLocalUri(), d.getMimeType(),
+                error, speed);
+    }
+
+    private BrowserSettings copySettings(Boolean adBlockEnabled, Long adBlockCount,
+            List<String> adAllowlist, String uaPreset, List<String> autoTranslate,
+            List<String> fabHidden, Float fabX, Float fabY, Float vpnX, Float vpnY,
+            Boolean darkTheme) {
+        return new BrowserSettings(
+                settings.getSearchEngine(),
+                darkTheme != null ? darkTheme : settings.getDarkTheme(),
+                uaPreset != null ? uaPreset : settings.getUserAgentPreset(),
+                settings.getTextZoom(),
+                adBlockEnabled != null ? adBlockEnabled : settings.getAdBlockEnabled(),
+                adBlockCount != null ? adBlockCount : settings.getAdBlockCount(),
+                adAllowlist != null ? adAllowlist : settings.getAdAllowlist(),
+                settings.getSubscriptionAutoUpdateHours(),
+                settings.getLinkdingUrl(), settings.getLinkdingTokenCipher(),
+                autoTranslate != null ? autoTranslate
+                        : settings.getAutoTranslateDomains(),
+                fabHidden != null ? fabHidden
+                        : settings.getTranslateFabHiddenDomains(),
+                settings.getTranslateFabRight(),
+                fabX != null ? fabX : settings.getTranslateFabXFraction(),
+                fabY != null ? fabY : settings.getTranslateFabYFraction(),
+                settings.getVpnFabRight(),
+                vpnX != null ? vpnX : settings.getVpnFabXFraction(),
+                vpnY != null ? vpnY : settings.getVpnFabYFraction(),
+                settings.getLocalNodesExpanded(),
+                settings.getSiteTextZoom(),
+                settings.getPullRefreshEnabled());
+    }
+
+    /** 本地节点分组展开/收起（v0.2.4，持久化记住）。 */
+    private void setLocalNodesExpanded(boolean expanded) {
+        settings = new BrowserSettings(
+                settings.getSearchEngine(), settings.getDarkTheme(),
+                settings.getUserAgentPreset(), settings.getTextZoom(),
+                settings.getAdBlockEnabled(), settings.getAdBlockCount(),
+                settings.getAdAllowlist(),
+                settings.getSubscriptionAutoUpdateHours(),
+                settings.getLinkdingUrl(), settings.getLinkdingTokenCipher(),
+                settings.getAutoTranslateDomains(),
+                settings.getTranslateFabHiddenDomains(),
+                settings.getTranslateFabRight(),
+                settings.getTranslateFabXFraction(),
+                settings.getTranslateFabYFraction(),
+                settings.getVpnFabRight(),
+                settings.getVpnFabXFraction(), settings.getVpnFabYFraction(),
+                expanded, settings.getSiteTextZoom(),
+                settings.getPullRefreshEnabled());
+        saveBrowserData();
+    }
+
+    private void saveBrowserData() {
+        List<TabRecord> records = new ArrayList<>();
+        String activeId = null;
+        for (int i = 0; i < tabs.size(); i++) {
+            Tab t = tabs.get(i);
+            if (t.incognito) continue;
+            records.add(new TabRecord(t.id, t.url, t.title, false));
+            if (i == activeTab) activeId = t.id;
+        }
+        BrowserState state = new BrowserState(
+                new ArrayList<>(bookmarks), new ArrayList<>(history), settings,
+                records, activeId, new ArrayList<>(downloads),
+                new ArrayList<>(shortcuts), new ArrayList<>(recentlyClosed));
+        new Thread(() -> {
+            try {
+                browserStore.save(state);
+            } catch (Throwable e) {
+                log("[data] 保存失败：" + e.getMessage());
+            }
+        }, "browser-save").start();
+    }
+
+    private void persistTabs() {
+        saveBrowserData();
+    }
+
+    private void loadTranslateCache() {
+        try {
+            File f = new File(getFilesDir(), "translate-cache.json");
+            if (f.exists()) {
+                String text = new String(Files.readAllBytes(f.toPath()),
+                        StandardCharsets.UTF_8);
+                synchronized (translateCache) {
+                    translateCache.putAll(TranslateLogic.INSTANCE.decodeCache(text, 600));
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void persistTranslateCache() {
+        String snapshot;
+        synchronized (translateCache) {
+            snapshot = TranslateLogic.INSTANCE.encodeCache(
+                    new LinkedHashMap<>(translateCache));
+        }
+        new Thread(() -> {
+            try {
+                Files.write(new File(getFilesDir(), "translate-cache.json").toPath(),
+                        snapshot.getBytes(StandardCharsets.UTF_8));
+            } catch (Throwable ignored) {
+            }
+        }, "translate-cache-save").start();
+    }
+
+    private void loadAdDomains() {
+        adDomains = new HashSet<>(AdBlock.INSTANCE.getBUILTIN_DOMAINS());
+        try {
+            File f = new File(getFilesDir(), "ad-rules.txt");
+            if (f.exists()) {
+                String text = new String(Files.readAllBytes(f.toPath()),
+                        StandardCharsets.UTF_8);
+                adDomains.addAll(AdBlock.INSTANCE.parseRuleText(text));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // ------------------------------------------------------------ insets
+
+    private void applySystemBarInsets(View view) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
+        view.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (fullscreen) {
+                v.setPadding(0, 0, 0, 0);
+                return insets;
+            }
+            int left;
+            int top;
+            int right;
+            int bottom;
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets bars = insets.getInsets(
+                        WindowInsets.Type.systemBars()
+                                | WindowInsets.Type.displayCutout());
+                Insets ime = insets.getInsets(WindowInsets.Type.ime());
+                left = bars.left;
+                top = bars.top;
+                right = bars.right;
+                bottom = Math.max(bars.bottom, ime.bottom);
+            } else {
+                left = insets.getSystemWindowInsetLeft();
+                top = insets.getSystemWindowInsetTop();
+                right = insets.getSystemWindowInsetRight();
+                bottom = insets.getSystemWindowInsetBottom();
+                if (Build.VERSION.SDK_INT >= 28) {
+                    DisplayCutout cutout = insets.getDisplayCutout();
+                    if (cutout != null) {
+                        left = Math.max(left, cutout.getSafeInsetLeft());
+                        top = Math.max(top, cutout.getSafeInsetTop());
+                        right = Math.max(right, cutout.getSafeInsetRight());
+                        bottom = Math.max(bottom, cutout.getSafeInsetBottom());
+                    }
+                }
+            }
+            v.setPadding(left, top, right, bottom);
+            return insets;
+        });
+        view.requestApplyInsets();
+    }
+
+    private void setFullscreen(boolean on) {
+        // v0.2.6：视频全屏切换异常不闪退，降级记日志
+        try {
+            setFullscreenInternal(on);
+        } catch (Throwable e) {
+            log("[media] 全屏切换失败（降级）: " + e);
+        }
+    }
+
+    private void setFullscreenInternal(boolean on) {
+        fullscreen = on;
+        View decor = getWindow().getDecorView();
+        if (on) {
+            decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+        root.requestApplyInsets();
+    }
+
+    // ------------------------------------------------------------ Gecko
+
+    private void initGecko() {
+        if (runtime != null) return;
+        try {
+            File config = writeGeckoConfig();
+            runtime = GeckoRuntime.create(this,
+                    new GeckoRuntimeSettings.Builder()
+                            .configFilePath(config.getAbsolutePath())
+                            .preferredColorScheme(dark()
+                                    ? GeckoRuntimeSettings.COLOR_SCHEME_DARK
+                                    : GeckoRuntimeSettings.COLOR_SCHEME_LIGHT)
+                            // 文字百分比缩放（v0.2.5）：关自动字号调整，
+                            // 以用户选的百分比为准
+                            .automaticFontSizeAdjustment(false)
+                            .fontSizeFactor(V025Logic.INSTANCE
+                                    .fontSizeFactor(effectiveTextZoom()))
+                            .build());
+            log("[gecko] runtime 已创建，代理 127.0.0.1:" + proxy.getMixedPort());
+            installBridge();
+            // 恢复标签：只给当前标签建 session 并加载，其余点开时再建
+            Tab current = currentTab();
+            ensureSession(current);
+            geckoView.setSession(current.session);
+            syncSessionActive();
+            if (!current.home && !HOME.equals(current.url)) {
+                current.session.loadUri(current.url);
+                showWeb();
+            } else {
+                current.home = true;
+                showHome();
+            }
+            syncAddressBar();
+        } catch (Throwable e) {
+            String stack = android.util.Log.getStackTraceString(e);
+            log("[gecko] 初始化失败：" + stack);
+            showError("火狐引擎初始化失败\n\n" + stack);
+        }
+    }
+
+    private void installBridge() {
+        try {
+            bridge = BridgeExtension.install(runtime, new BridgeExtension.Listener() {
+                @Override
+                public void onBridgeReady() {
+                    handler.post(() -> {
+                        bridgeReady = true;
+                        log("[bridge] 内置扩展已就绪");
+                        pushAdblockConfig();
+                    });
+                }
+
+                @Override
+                public void onSegments(String tabKey, JSONArray items) {
+                    onTranslateSegments(tabKey, items);
+                }
+
+                @Override
+                public void onBridgeError(String message) {
+                    log("[bridge] " + message);
+                }
+
+                @Override
+                public void onBridgeLog(String message) {
+                    log("[bridge] " + message);
+                }
+
+                @Override
+                public void onPullScrollState(String url,
+                        boolean canScrollUp) {
+                    // v0.2.10：内部容器滚动状态。手势中从能滚变到顶
+                    // （false）时把下拉起点重置到当前手指位置，须再
+                    // 继续拉满触发距离松手才刷新，不会刚到顶就误刷。
+                    boolean was = pullInnerCanScrollUp;
+                    pullInnerCanScrollUp = canScrollUp;
+                    pullInnerReportAtMs = SystemClock.uptimeMillis();
+                    pullInnerReportUrl = url != null ? url : "";
+                    if (pullTracking && was && !canScrollUp) {
+                        pullStartY = pullLastMoveY;
+                    }
+                    if (canScrollUp && pullRefreshHint != null) {
+                        pullRefreshHint.setVisibility(View.GONE);
+                    }
+                }
+            });
+        } catch (Throwable e) {
+            log("[bridge] 安装失败，翻译/广告拦截不可用：" + e.getMessage());
+        }
+    }
+
+    private void pushAdblockConfig() {
+        if (bridge == null || !bridgeReady) return;
+        try {
+            bridge.sendAdblockConfig(settings.getAdBlockEnabled(),
+                    adDomains, settings.getAdAllowlist());
+        } catch (Throwable e) {
+            log("[bridge] 广告配置下发失败：" + e.getMessage());
+        }
+    }
+
+    private File writeGeckoConfig() throws Exception {
+        File config = new File(getFilesDir(), "geckoview-config.yaml");
+        String yaml = "prefs:\n"
+                + "  network.proxy.type: 1\n"
+                + "  network.proxy.socks: \"127.0.0.1\"\n"
+                + "  network.proxy.socks_port: " + proxy.getMixedPort() + "\n"
+                + "  network.proxy.socks_version: 5\n"
+                + "  network.proxy.socks_remote_dns: true\n"
+                + "  network.proxy.no_proxies_on: \"\"\n"
+                + "  media.peerconnection.enabled: false\n"
+                + "  browser.search.defaultenginename: \"Google\"\n";
+        try (FileWriter w = new FileWriter(config)) {
+            w.write(yaml);
+        }
+        return config;
+    }
+
+    /**
+     * 普通标签确保 session 可用：没有就创建，归我们 open 的未打开
+     * 实例在这里 open。弹窗标签（sessionHandedToGecko）由 Gecko
+     * 自己 open，这里绝不 open，避免撞车（v0.2.7，见 V027Logic）。
+     */
+    private void ensureSession(Tab tab) {
+        if (tab == null || runtime == null) return;
+        if (tab.session == null) createSession(tab);
+        V027Logic.SessionState state = V027Logic.INSTANCE.sessionState(
+                tab.session != null, tab.sessionHandedToGecko,
+                tab.session != null && tab.session.isOpen(), false);
+        if (V027Logic.INSTANCE.shouldOpenOurselves(state)) {
+            tab.session.open(runtime);
+        }
+    }
+
+    /** 只创建 session 并挂 delegate，不 open（open 归属见 ensureSession/onNewSession）。 */
+    private void createSession(Tab tab) {
+        if (tab.session != null || runtime == null) return;
+        GeckoSessionSettings.Builder builder = new GeckoSessionSettings.Builder()
+                .usePrivateMode(tab.incognito)
+                .useTrackingProtection(settings.getAdBlockEnabled())
+                .suspendMediaWhenInactive(false);
+        String ua = UserAgentPreset.Companion.fromName(settings.getUserAgentPreset())
+                .getFixedUa();
+        if (ua != null) builder.userAgentOverride(ua);
+        GeckoSession session = new GeckoSession(builder.build());
+        tab.session = session;
+        session.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
+            @Override
+            public void onLocationChange(GeckoSession s, String url,
+                    List<GeckoSession.PermissionDelegate.ContentPermission> perms,
+                    Boolean hasUserGesture) {
+                if (url == null || url.startsWith("about:")) return;
+                boolean changed = !url.equals(tab.url);
+                tab.url = url;
+                if (changed) {
+                    tab.translated = false;
+                    tab.translating = false;
+                }
+                if (tab == currentTab() && !tab.home) {
+                    syncAddressBar();
+                    // 文字缩放按站记住：导航到新站切换该站比例
+                    applyTextZoom();
+                }
+                if (!tab.incognito) {
+                    recordHistory(tab);
+                }
+                updateFabs();
+            }
+
+            @Override
+            public void onCanGoBack(GeckoSession s, boolean can) {
+                tab.canBack = can;
+            }
+
+            @Override
+            public void onCanGoForward(GeckoSession s, boolean can) {
+                tab.canForward = can;
+            }
+
+            @Override
+            public GeckoResult<GeckoSession> onNewSession(GeckoSession s, String uri) {
+                // v0.2.7 根因修复：必须返回未打开的新实例给 Gecko
+                // 由它 open。旧实现走 newTab() 已 open+loadUri 再
+                // 返回，Gecko 抛 AssertionError 整 App 闪退。
+                try {
+                    return openPopupTab(uri, tab.incognito);
+                } catch (Throwable e) {
+                    log("[window] 新窗口处理失败，拦截弹窗: " + e);
+                    return null;
+                }
+            }
+
+            @Override
+            public GeckoResult<AllowOrDeny> onLoadRequest(GeckoSession s,
+                    LoadRequest request) {
+                try {
+                    String uri = request.uri;
+                    if (uri != null && !uri.startsWith("http")
+                            && !uri.startsWith("about:") && !uri.startsWith("data:")) {
+                        // 外部 App 链接（tel:/intent: 等）交给系统
+                        try {
+                            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(uri)));
+                        } catch (Exception ignored) {
+                        }
+                        return GeckoResult.fromValue(AllowOrDeny.DENY);
+                    }
+                    return GeckoResult.fromValue(AllowOrDeny.ALLOW);
+                } catch (Throwable e) {
+                    log("[page] onLoadRequest 失败，放行: " + e);
+                    return GeckoResult.fromValue(AllowOrDeny.ALLOW);
+                }
+            }
+
+            @Override
+            public GeckoResult<String> onLoadError(GeckoSession s, String uri,
+                    WebRequestError error) {
+                try {
+                    log("[resource] 加载失败 " + hostOf(uri) + " code=" + error.code
+                            + " category=" + error.category);
+                } catch (Throwable ignored) {
+                }
+                return null;
+            }
+        });
+        session.setProgressDelegate(new GeckoSession.ProgressDelegate() {
+            @Override
+            public void onPageStart(GeckoSession s, String url) {
+                log("[page] start " + hostOf(url));
+                if (tab == currentTab()) progress.setVisibility(View.VISIBLE);
+            }
+
+            @Override
+            public void onPageStop(GeckoSession s, boolean success) {
+                log("[page] stop success=" + success + " " + hostOf(tab.url));
+                if (tab == currentTab()) progress.setVisibility(View.GONE);
+                if (success) maybeAutoTranslate(tab);
+            }
+
+            @Override
+            public void onProgressChange(GeckoSession s, int p) {
+                if (tab == currentTab()) progress.setProgress(p);
+            }
+        });
+        session.setContentDelegate(new GeckoSession.ContentDelegate() {
+            @Override
+            public void onTitleChange(GeckoSession s, String title) {
+                if (title != null && !title.isEmpty()) {
+                    tab.title = title;
+                    if (!tab.incognito) recordHistory(tab);
+                }
+            }
+
+            @Override
+            public void onFullScreen(GeckoSession s, boolean fullScreen) {
+                setFullscreen(fullScreen);
+            }
+
+            @Override
+            public void onContextMenu(GeckoSession s, int screenX, int screenY,
+                    ContextElement element) {
+                showContextMenu(tab, element);
+            }
+
+            @Override
+            public void onExternalResponse(GeckoSession s, WebResponse response) {
+                handleExternalResponse(tab, response);
+            }
+
+            @Override
+            public void onCrash(GeckoSession s) {
+                log("[gecko] session crash " + hostOf(tab.url));
+                // 崩溃的实例禁止复用：置空后 ensure 建全新实例再 open
+                tab.session = null;
+                tab.sessionHandedToGecko = false;
+                if (tab == currentTab()) {
+                    try {
+                        ensureSession(tab);
+                        geckoView.setSession(tab.session);
+                        tab.session.loadUri(tab.url);
+                    } catch (Throwable e) {
+                        log("[gecko] session crash 恢复失败: " + e);
+                    }
+                }
+            }
+        });
+        session.setPromptDelegate(new GeckoSession.PromptDelegate() {
+            @Override
+            public GeckoResult<PromptResponse> onAlertPrompt(GeckoSession s,
+                    AlertPrompt prompt) {
+                GeckoResult<PromptResponse> result = new GeckoResult<>();
+                AlertDialog.Builder b = dialogBuilder()
+                        .setMessage(prompt.message)
+                        .setPositiveButton("好", (d, w) ->
+                                result.complete(prompt.dismiss()))
+                        .setOnCancelListener(d -> result.complete(prompt.dismiss()));
+                try {
+                    b.show();
+                } catch (Throwable e) {
+                    log("[prompt] alert 对话框失败，dismiss: " + e);
+                    result.complete(prompt.dismiss());
+                }
+                return result;
+            }
+
+            @Override
+            public GeckoResult<PromptResponse> onButtonPrompt(GeckoSession s,
+                    ButtonPrompt prompt) {
+                GeckoResult<PromptResponse> result = new GeckoResult<>();
+                AlertDialog.Builder b = dialogBuilder()
+                        .setTitle(prompt.title).setMessage(prompt.message)
+                        .setPositiveButton("确定", (d, w) ->
+                                result.complete(prompt.confirm(
+                                        ButtonPrompt.Type.POSITIVE)));
+                b.setNegativeButton("取消", (d, w) ->
+                        result.complete(prompt.confirm(
+                                ButtonPrompt.Type.NEGATIVE)));
+                b.setOnCancelListener(d -> result.complete(prompt.dismiss()));
+                try {
+                    b.show();
+                } catch (Throwable e) {
+                    log("[prompt] button 对话框失败，dismiss: " + e);
+                    result.complete(prompt.dismiss());
+                }
+                return result;
+            }
+
+            @Override
+            public GeckoResult<PromptResponse> onTextPrompt(GeckoSession s,
+                    TextPrompt prompt) {
+                GeckoResult<PromptResponse> result = new GeckoResult<>();
+                EditText input = new EditText(MainActivity.this);
+                themeInput(input);
+                input.setText(prompt.defaultValue);
+                AlertDialog.Builder b = dialogBuilder()
+                        .setTitle(prompt.title).setMessage(prompt.message)
+                        .setView(input)
+                        .setPositiveButton("确定", (d, w) ->
+                                result.complete(prompt.confirm(
+                                        input.getText().toString())))
+                        .setNegativeButton("取消", (d, w) ->
+                                result.complete(prompt.dismiss()))
+                        .setOnCancelListener(d -> result.complete(prompt.dismiss()));
+                try {
+                    b.show();
+                } catch (Throwable e) {
+                    log("[prompt] text 对话框失败，dismiss: " + e);
+                    result.complete(prompt.dismiss());
+                }
+                return result;
+            }
+
+            @Override
+            public GeckoResult<PromptResponse> onFilePrompt(GeckoSession s,
+                    FilePrompt prompt) {
+                GeckoResult<PromptResponse> result = new GeckoResult<>();
+                pendingFilePrompt = prompt;
+                pendingFileResult = result;
+                Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                intent.setType("*/*");
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                if (prompt.mimeTypes != null && prompt.mimeTypes.length > 0) {
+                    intent.putExtra(Intent.EXTRA_MIME_TYPES, prompt.mimeTypes);
+                }
+                if (prompt.type == FilePrompt.Type.MULTIPLE) {
+                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                }
+                try {
+                    startActivityForResult(
+                            Intent.createChooser(intent, "选择文件"), REQ_FILE);
+                } catch (Exception e) {
+                    result.complete(prompt.dismiss());
+                    pendingFilePrompt = null;
+                    pendingFileResult = null;
+                }
+                return result;
+            }
+        });
+        // v0.2.6：媒体 delegate 全程 guard——旧版 onPlay 直调无保护的
+        // startForegroundService，异常冒泡整 App 闪退（点播放就崩）。
+        // 现在服务起不来只降级后台播放，视频前台继续播，[media] 记日志。
+        session.setMediaSessionDelegate(new MediaSession.Delegate() {
+            @Override
+            public void onActivated(GeckoSession s, MediaSession media) {
+                tab.mediaSession = media;
+                log("[media] activated " + hostOf(tab.url));
+            }
+
+            @Override
+            public void onDeactivated(GeckoSession s, MediaSession media) {
+                tab.mediaPlaying = false;
+                log("[media] deactivated " + hostOf(tab.url));
+                MediaPlaybackService.stop(MainActivity.this);
+            }
+
+            @Override
+            public void onPlay(GeckoSession s, MediaSession media) {
+                tab.mediaSession = media;
+                tab.mediaPlaying = true;
+                boolean ok = MediaPlaybackService.start(MainActivity.this,
+                        tab.incognito ? "zz" : tab.title);
+                log("[media] play " + hostOf(tab.url)
+                        + " service=" + (ok ? "ok" : "degraded"));
+            }
+
+            @Override
+            public void onPause(GeckoSession s, MediaSession media) {
+                tab.mediaPlaying = false;
+                log("[media] pause " + hostOf(tab.url));
+                MediaPlaybackService.update(MainActivity.this,
+                        tab.incognito ? "zz" : tab.title, false);
+            }
+
+            @Override
+            public void onMetadata(GeckoSession s, MediaSession media,
+                    MediaSession.Metadata metadata) {
+                if (tab.mediaPlaying && metadata != null
+                        && metadata.title != null && !tab.incognito) {
+                    MediaPlaybackService.update(MainActivity.this,
+                            metadata.title, true);
+                }
+            }
+        });
+        // 下拉刷新判顶：记录每标签滚动位置
+        session.setScrollDelegate(new GeckoSession.ScrollDelegate() {
+            @Override
+            public void onScrollChanged(GeckoSession s, int scrollX,
+                    int scrollY) {
+                tab.scrollY = scrollY;
+            }
+        });
+        MediaPlaybackService.setHandler(new MediaPlaybackService.Handler() {
+            @Override
+            public void onPlay() {
+                try {
+                    Tab t = currentTab();
+                    if (t != null && t.mediaSession != null) {
+                        t.mediaSession.play();
+                    }
+                } catch (Throwable e) {
+                    log("[media] 通知栏继续失败（降级）: " + e);
+                }
+            }
+
+            @Override
+            public void onPause() {
+                try {
+                    Tab t = currentTab();
+                    if (t != null && t.mediaSession != null) {
+                        t.mediaSession.pause();
+                    }
+                } catch (Throwable e) {
+                    log("[media] 通知栏暂停失败（降级）: " + e);
+                }
+            }
+
+            @Override
+            public void onStop() {
+                try {
+                    Tab t = currentTab();
+                    if (t != null && t.mediaSession != null) {
+                        t.mediaSession.stop();
+                    }
+                } catch (Throwable e) {
+                    log("[media] 通知栏停止失败（降级）: " + e);
+                }
+            }
+
+            @Override
+            public void onError(String message) {
+                log(message);
+            }
+        });
+        // v0.2.7：createSession 只建不 open。普通标签由
+        // ensureSession open；弹窗标签把未打开实例返回给 Gecko
+        // 由它 open（旧版在这里 open 后再返回 Gecko 必崩）。
+    }
+
+    private void recordHistory(Tab tab) {
+        if (tab.url == null || !tab.url.startsWith("http")) return;
+        List<HistoryEntry> next = BrowserDataLogic.INSTANCE.addHistory(history,
+                new HistoryEntry(tab.title, tab.url, System.currentTimeMillis()),
+                500);
+        history.clear();
+        history.addAll(next);
+        // 耗电：location/title 多次变化合并落盘（onPause 时刷掉）
+        if (!historySaveScheduled) {
+            historySaveScheduled = true;
+            handler.postDelayed(historySaveRunnable,
+                    V023Logic.HISTORY_SAVE_DEBOUNCE_MS);
+        }
+    }
+
+    private Tab currentTab() {
+        return tabs.isEmpty() ? null : tabs.get(activeTab);
+    }
+
+    private Tab newTab(String url, boolean incognito, boolean home) {
+        if (runtime == null) {
+            showError("火狐引擎还没起来，先重试初始化");
+            return null;
+        }
+        Tab tab = new Tab();
+        tab.incognito = incognito;
+        tab.home = home;
+        tab.url = url;
+        ensureSession(tab);
+        tabs.add(tab);
+        activeTab = tabs.size() - 1;
+        geckoView.setSession(tab.session);
+        syncSessionActive();
+        showPage(browserPage);
+        if (home) {
+            showHome();
+            refreshHome();
+        } else {
+            showWeb();
+            tab.session.loadUri(url);
+        }
+        syncAddressBar();
+        updateFabs();
+        persistTabs();
+        return tab;
+    }
+
+    /**
+     * 弹窗新窗口（window.open / target=_blank / 广告弹窗）：开新标签
+     * 并切换过去，但 session 只创建不 open、不 loadUri——未打开的
+     * 实例返回给 Gecko，由它 open 并加载 uri（v0.2.7 根因修复）。
+     * 非 http(s)/about:blank 的 scheme 拦截（返回 null），不崩。
+     */
+    private GeckoResult<GeckoSession> openPopupTab(String uri, boolean incognito) {
+        if (runtime == null) {
+            log("[window] 引擎未就绪，拦截新窗口 " + hostOf(uri));
+            return null;
+        }
+        if (V027Logic.INSTANCE.popupDecision(uri)
+                == V027Logic.PopupDecision.DENY) {
+            log("[window] 拦截非网页新窗口 " + hostOf(uri));
+            return null;
+        }
+        Tab tab = new Tab();
+        tab.incognito = incognito;
+        tab.home = false;
+        tab.url = V027Logic.INSTANCE.popupInitialUrl(uri);
+        tab.title = tab.url;
+        createSession(tab);
+        if (tab.session == null || tab.session.isOpen()) {
+            // 理论上不会发生；发生也绝不把已打开实例返回 Gecko
+            log("[window] 新窗口 session 状态异常，拦截弹窗");
+            return null;
+        }
+        tab.sessionHandedToGecko = true;
+        tabs.add(tab);
+        activeTab = tabs.size() - 1;
+        showPage(browserPage);
+        showWeb();
+        syncAddressBar();
+        updateFabs();
+        persistTabs();
+        log("[window] 新窗口开新标签 " + hostOf(uri)
+                + (incognito ? "（无痕）" : ""));
+        // Gecko 在 onNewSession 返回后才 open 这个 session；
+        // 下一帧再挂到 GeckoView，避免对未打开实例 setSession。
+        handler.post(() -> {
+            try {
+                if (tab == currentTab() && tab.session != null) {
+                    geckoView.setSession(tab.session);
+                }
+                syncSessionActive();
+            } catch (Throwable e) {
+                log("[window] 新标签挂载失败: " + e);
+            }
+        });
+        return GeckoResult.fromValue(tab.session);
+    }
+
+    private void switchTab(int index) {
+        if (index < 0 || index >= tabs.size()) return;
+        activeTab = index;
+        Tab tab = tabs.get(index);
+        boolean fresh = tab.session == null;
+        if (runtime != null) {
+            ensureSession(tab);
+            geckoView.setSession(tab.session);
+            syncSessionActive();
+        }
+        showPage(browserPage);
+        if (tab.home) {
+            showHome();
+            refreshHome();
+        } else {
+            showWeb();
+            // 恢复标签首次加载等可见后再 load，首帧不丢（黑屏修复）
+            if (fresh && runtime != null && tab.session != null) {
+                handler.post(() -> {
+                    try {
+                        if (tab.session != null && tab == currentTab()) {
+                            tab.session.loadUri(tab.url);
+                        }
+                    } catch (Throwable e) {
+                        log("[page] 恢复标签 loadUri 失败: " + e);
+                    }
+                });
+            }
+        }
+        syncAddressBar();
+        applyTextZoom();
+        updateFabs();
+        persistTabs();
+    }
+
+    private void closeTab(int index) {
+        if (index < 0 || index >= tabs.size()) return;
+        Tab tab = tabs.remove(index);
+        if (!tab.incognito && !tab.home) {
+            List<TabRecord> next = BrowserDataLogic.INSTANCE.pushRecentlyClosed(
+                    recentlyClosed,
+                    new TabRecord(tab.id, tab.url, tab.title, false), 10);
+            recentlyClosed.clear();
+            recentlyClosed.addAll(next);
+        }
+        if (tab.session != null) {
+            try {
+                tab.session.close();
+            } catch (Throwable ignored) {
+            }
+            // 已关闭实例禁止复用（v0.2.7 生命周期）
+            tab.session = null;
+            tab.sessionHandedToGecko = false;
+        }
+        if (tabs.isEmpty()) {
+            activeTab = 0;
+            newTab(HOME, false, true);
+            return;
+        }
+        switchTab(Math.min(index, tabs.size() - 1));
+    }
+
+    private void showHome() {
+        homePage.setVisibility(View.VISIBLE);
+        // v0.2.7 黑屏修复：INVISIBLE 而非 GONE——GONE 销毁
+        // SurfaceView surface，点快捷方式重新 VISIBLE 同帧
+        // loadUri 首帧画到未就绪 surface，页面加载完却黑屏。
+        // 主页层在 FrameLayout 上层盖住，触摸不落到 GeckoView。
+        geckoView.setVisibility(View.INVISIBLE);
+        updateFabs();
+    }
+
+    private void showWeb() {
+        homePage.setVisibility(View.GONE);
+        geckoView.setVisibility(View.VISIBLE);
+        // 首帧前用主题背景色盖住黑面（浅色白/深色黑，不残留）
+        try {
+            geckoView.coverUntilFirstPaint(bgColor());
+        } catch (Throwable ignored) {
+        }
+        updateFabs();
+    }
+
+    private void syncAddressBar() {
+        Tab tab = currentTab();
+        if (tab == null) return;
+        if (!addressBar.hasFocus()) {
+            addressBar.setText(tab.home ? "" : tab.url);
+        }
+        boolean marked = BrowserDataLogic.INSTANCE.isBookmarked(bookmarks, tab.url);
+        starButton.setText(marked ? "★" : "☆");
+        themeText(starButton, marked
+                ? V023Logic.ROLE_ACCENT : V023Logic.ROLE_MUTED);
+    }
+
+    private void navigate(String input) {
+        String text = input == null ? "" : input.trim();
+        if (text.isEmpty()) return;
+        String url = UrlNormalizer.INSTANCE.normalize(text, SearchEngine.GOOGLE);
+        Tab tab = currentTab();
+        if (tab == null) {
+            newTab(url, false, false);
+        } else {
+            tab.home = false;
+            tab.url = url;
+            ensureSession(tab);
+            // v0.2.7 黑屏修复：校准 GeckoView 挂的 session——
+            // 旧版只 loadUri 不 setSession，view 上挂着别的
+            // session 时页面在后台加载、屏幕黑面。
+            if (V027Logic.INSTANCE.navigateNeedsSetSession(
+                    geckoView.getSession() != null,
+                    geckoView.getSession() == tab.session)) {
+                geckoView.setSession(tab.session);
+            }
+            showPage(browserPage);
+            showWeb();
+            syncSessionActive();
+            // 下一帧再 loadUri：等 GeckoView 从主页覆盖下恢复
+            // 可见并完成 layout/surface attach，首帧不丢。
+            handler.post(() -> {
+                try {
+                    if (tab.session != null && tab == currentTab()) {
+                        tab.session.loadUri(url);
+                    }
+                } catch (Throwable e) {
+                    log("[page] navigate loadUri 失败: " + e);
+                }
+            });
+        }
+        addressBar.clearFocus();
+        hideSuggestions();
+        syncAddressBar();
+        updateFabs();
+    }
+
+    private void openUrlNewTab(String url, boolean incognito) {
+        newTab(url, incognito, false);
+    }
+
+    // ------------------------------------------------------------ 界面基础
+
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density);
+    }
+
+    // 深色模式调色板（设置开关，浅色保持白底/Safari 淡蓝）
+    private boolean dark() { return settings.getDarkTheme(); }
+    private int bgColor() { return V022Logic.INSTANCE.bgColor(dark()); }
+    private int fgColor() { return V022Logic.INSTANCE.fgColor(dark()); }
+    private int mutedColor() { return V022Logic.INSTANCE.mutedColor(dark()); }
+    private int dividerColor() { return V022Logic.INSTANCE.dividerColor(dark()); }
+    private int fieldColor() { return V022Logic.INSTANCE.fieldColor(dark()); }
+    private int accentColor() { return V022Logic.INSTANCE.accentColor(dark()); }
+    private int iconColor() { return V022Logic.INSTANCE.iconColor(dark()); }
+
+    private AlertDialog.Builder dialogBuilder() {
+        return new AlertDialog.Builder(this, dark()
+                ? android.R.style.Theme_Material_Dialog_Alert
+                : android.R.style.Theme_Material_Light_Dialog_Alert);
+    }
+
+    // 深色显式角色：View 建时登记角色，切换时按角色赋色（幂等）。
+    // v0.2.2 按颜色值遍历反推角色，白色/黑色/E5E5EA 在两套调色板里
+    // 撞车且 onCreate 无条件跑一遍，颜色被翻转（输入框黑底、标题隐形）。
+    private void themeBg(View view, int role) {
+        themeBgRoles.put(view, role);
+        view.setBackgroundColor(V023Logic.INSTANCE.roleColor(role, dark()));
+    }
+
+    private void themeGradientBg(View view, int role, int cornerDp) {
+        themeGradientRoles.put(view, role);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(V023Logic.INSTANCE.roleColor(role, dark()));
+        bg.setCornerRadius(dp(cornerDp));
+        view.setBackground(bg);
+    }
+
+    private void themeText(TextView view, int role) {
+        themeTextRoles.put(view, role);
+        view.setTextColor(V023Logic.INSTANCE.roleColor(role, dark()));
+    }
+
+    private void themeInput(EditText input) {
+        themeInputs.put(input, Boolean.TRUE);
+        themeText(input, V023Logic.ROLE_FG);
+        input.setHintTextColor(mutedColor());
+    }
+
+    private void themeSwitch(Switch sw) {
+        themeSwitches.put(sw, V0212Logic.SWITCH_NORMAL);
+        applySwitchStyle(sw, V0212Logic.SWITCH_NORMAL);
+    }
+
+    /** 代理页底部三开关：放大一号、开启实心红色（v0.2.12 修泛白）。 */
+    private void themeProxySwitch(Switch sw) {
+        themeSwitches.put(sw, V0212Logic.SWITCH_PROXY);
+        applySwitchStyle(sw, V0212Logic.SWITCH_PROXY);
+    }
+
+    /** 链式代理开关：同属代理页，开启实心红色，正常尺寸。 */
+    private void themeChainSwitch(Switch sw) {
+        themeSwitches.put(sw, V0212Logic.SWITCH_CHAIN);
+        applySwitchStyle(sw, V0212Logic.SWITCH_CHAIN);
+    }
+
+    /**
+     * v0.2.12 开关实心轨道：自绘 GradientDrawable 实心填充，
+     * 不再给系统半透明轨道染色（染色叠白底泛白成淡粉/淡绿，
+     * 是 v0.2.11 截图反馈的根因）。开=实心红/绿，关=实心灰，
+     * 圆钮白色带描边+投影，深浅模式都实心可辨。颜色与几何
+     * 单一事实源在 V0212Logic，像素断言测试共用同一组数值。
+     */
+    private void applySwitchStyle(Switch sw, int kind) {
+        boolean dark = dark();
+        sw.setThumbTintList(null);
+        sw.setTrackTintList(null);
+        sw.setTrackDrawable(solidSwitchTrack(kind, dark));
+        sw.setThumbDrawable(solidSwitchThumb(dark));
+        sw.setSwitchMinWidth(dp(V0212Logic.TRACK_WIDTH_DP));
+        sw.setSwitchPadding(0);
+        float scale = V0212Logic.INSTANCE.switchScale(kind);
+        sw.setScaleX(scale);
+        sw.setScaleY(scale);
+    }
+
+    /** 实心轨道 drawable：checked 实心开启色，未选实心灰。 */
+    private StateListDrawable solidSwitchTrack(int kind, boolean dark) {
+        GradientDrawable on = new GradientDrawable();
+        on.setShape(GradientDrawable.RECTANGLE);
+        on.setColor(V0212Logic.INSTANCE.switchOnColor(kind, dark));
+        on.setCornerRadius(dp((int) V0212Logic.INSTANCE
+                .trackCornerRadiusDp()));
+        on.setSize(dp(V0212Logic.TRACK_WIDTH_DP),
+                dp(V0212Logic.TRACK_HEIGHT_DP));
+        GradientDrawable off = new GradientDrawable();
+        off.setShape(GradientDrawable.RECTANGLE);
+        off.setColor(V0212Logic.INSTANCE.switchOffColor(dark));
+        off.setCornerRadius(dp((int) V0212Logic.INSTANCE
+                .trackCornerRadiusDp()));
+        off.setSize(dp(V0212Logic.TRACK_WIDTH_DP),
+                dp(V0212Logic.TRACK_HEIGHT_DP));
+        StateListDrawable track = new StateListDrawable();
+        track.addState(new int[]{android.R.attr.state_checked}, on);
+        track.addState(new int[]{}, off);
+        return track;
+    }
+
+    /** 实心圆钮 drawable：白钮+描边，下层偏移投影。 */
+    private LayerDrawable solidSwitchThumb(boolean dark) {
+        int d = dp(V0212Logic.THUMB_DIAMETER_DP);
+        GradientDrawable shadow = new GradientDrawable();
+        shadow.setShape(GradientDrawable.OVAL);
+        shadow.setColor(V0212Logic.INSTANCE
+                .switchThumbShadowColor(dark));
+        shadow.setSize(d, d);
+        GradientDrawable thumb = new GradientDrawable();
+        thumb.setShape(GradientDrawable.OVAL);
+        thumb.setColor(V0212Logic.INSTANCE.switchThumbColor(dark));
+        thumb.setStroke(dp(V0212Logic.THUMB_STROKE_DP),
+                V0212Logic.INSTANCE.switchThumbStrokeColor(dark));
+        thumb.setSize(d, d);
+        LayerDrawable layer = new LayerDrawable(
+                new Drawable[]{shadow, thumb});
+        layer.setLayerInset(0, 0, dp(1), 0, 0);
+        layer.setLayerInset(1, 0, 0, 0, dp(1));
+        return layer;
+    }
+
+    /** 切换深浅：按注册角色重赋色 + 窗口栏 + Gecko 网页配色，幂等。 */
+    private void applyTheme() {
+        boolean dark = dark();
+        getWindow().setStatusBarColor(bgColor());
+        getWindow().setNavigationBarColor(bgColor());
+        View decor = getWindow().getDecorView();
+        int flags = decor.getSystemUiVisibility();
+        if (dark) {
+            flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        } else {
+            flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        }
+        decor.setSystemUiVisibility(flags);
+        for (Map.Entry<View, Integer> e
+                : new ArrayList<>(themeBgRoles.entrySet())) {
+            e.getKey().setBackgroundColor(
+                    V023Logic.INSTANCE.roleColor(e.getValue(), dark));
+        }
+        for (Map.Entry<View, Integer> e
+                : new ArrayList<>(themeGradientRoles.entrySet())) {
+            Drawable bg = e.getKey().getBackground();
+            if (bg instanceof GradientDrawable) {
+                ((GradientDrawable) bg).setColor(
+                        V023Logic.INSTANCE.roleColor(e.getValue(), dark));
+            }
+        }
+        for (Map.Entry<TextView, Integer> e
+                : new ArrayList<>(themeTextRoles.entrySet())) {
+            e.getKey().setTextColor(
+                    V023Logic.INSTANCE.roleColor(e.getValue(), dark));
+        }
+        for (EditText input : new ArrayList<>(themeInputs.keySet())) {
+            themeText(input, V023Logic.ROLE_FG);
+            input.setHintTextColor(mutedColor());
+        }
+        for (Map.Entry<Switch, Integer> e
+                : new ArrayList<>(themeSwitches.entrySet())) {
+            applySwitchStyle(e.getKey(), e.getValue());
+        }
+        if (runtime != null) {
+            try {
+                runtime.getSettings().setPreferredColorScheme(dark
+                        ? GeckoRuntimeSettings.COLOR_SCHEME_DARK
+                        : GeckoRuntimeSettings.COLOR_SCHEME_LIGHT);
+            } catch (Throwable e) {
+                log("[theme] Gecko 配色切换失败：" + e.getMessage());
+            }
+        }
+    }
+
+    private Button textButton(String text, View.OnClickListener click) {
+        Button b = new Button(this);
+        b.setText(text);
+        themeText(b, V023Logic.ROLE_ACCENT);
+        b.setTextSize(15);
+        themeBg(b, V023Logic.ROLE_TRANSPARENT);
+        b.setMinWidth(0);
+        b.setPadding(dp(10), dp(6), dp(10), dp(6));
+        b.setOnClickListener(click);
+        return b;
+    }
+
+    private TextView label(String text, int size, int color) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(size);
+        // 调用方传当前模式调色板色，这里登记对应角色供切换重赋
+        int role = color == mutedColor() ? V023Logic.ROLE_MUTED
+                : color == accentColor() ? V023Logic.ROLE_ACCENT
+                : V023Logic.ROLE_FG;
+        themeText(t, role);
+        t.setPadding(dp(16), dp(10), dp(16), dp(4));
+        return t;
+    }
+
+    private View divider() {
+        View v = new View(this);
+        themeBg(v, V023Logic.ROLE_DIVIDER);
+        v.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        return v;
+    }
+
+    /** 代理页功能区之间的灰条（比细分隔线明显）。 */
+    private View grayBar() {
+        View v = new View(this);
+        themeBg(v, V023Logic.ROLE_GRAY_BAR);
+        v.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(8)));
+        return v;
+    }
+
+    private TextView viaRow(String title, String subtitle, String value,
+            View.OnClickListener click) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(16), dp(13), dp(16), dp(13));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(16);
+        themeText(t, V023Logic.ROLE_FG);
+        texts.addView(t);
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView s = new TextView(this);
+            s.setText(subtitle);
+            s.setTextSize(12);
+            themeText(s, V023Logic.ROLE_MUTED);
+            texts.addView(s);
+        }
+        row.addView(texts, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (value != null) {
+            TextView v = new TextView(this);
+            v.setText(value);
+            v.setTextSize(14);
+            themeText(v, V023Logic.ROLE_MUTED);
+            row.addView(v);
+        }
+        TextView arrow = new TextView(this);
+        arrow.setText("  ›");
+        arrow.setTextSize(16);
+        themeText(arrow, V023Logic.ROLE_MUTED);
+        row.addView(arrow);
+        if (click != null) row.setOnClickListener(click);
+        // 调用方把 row 加进列表；返回标题 view 供改字（row 通过 parent 取）
+        row.setTag(t);
+        listContent.addView(row);
+        listContent.addView(divider());
+        return t;
+    }
+
+    private Switch viaSwitchRow(String title, String subtitle, boolean checked,
+            android.widget.CompoundButton.OnCheckedChangeListener listener) {
+        return viaSwitchRow(title, subtitle, checked, listener,
+                V0212Logic.SWITCH_NORMAL);
+    }
+
+    private Switch viaSwitchRow(String title, String subtitle, boolean checked,
+            android.widget.CompoundButton.OnCheckedChangeListener listener,
+            int switchKind) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(16), dp(10), dp(16), dp(10));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(16);
+        themeText(t, V023Logic.ROLE_FG);
+        texts.addView(t);
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView s = new TextView(this);
+            s.setText(subtitle);
+            s.setTextSize(12);
+            themeText(s, V023Logic.ROLE_MUTED);
+            texts.addView(s);
+        }
+        row.addView(texts, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Switch sw = new Switch(this);
+        if (switchKind == V0212Logic.SWITCH_CHAIN) {
+            themeChainSwitch(sw);
+        } else {
+            themeSwitch(sw);
+        }
+        sw.setChecked(checked);
+        sw.setOnCheckedChangeListener(listener);
+        row.addView(sw);
+        listContent.addView(row);
+        listContent.addView(divider());
+        return sw;
+    }
+
+    private void viaSection(String title) {
+        TextView t = label(title, 13, mutedColor());
+        t.setPadding(dp(16), dp(18), dp(16), dp(4));
+        listContent.addView(t);
+    }
+
+    private void buildBrowserPage() {
+        browserPage = new LinearLayout(this);
+        browserPage.setOrientation(LinearLayout.VERTICAL);
+        themeBg(browserPage, V023Logic.ROLE_BG);
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(6), dp(6), dp(6), dp(2));
+        starButton = new TextView(this);
+        starButton.setText("☆");
+        starButton.setTextSize(20);
+        themeText(starButton, V023Logic.ROLE_MUTED);
+        starButton.setPadding(dp(6), dp(4), dp(2), dp(4));
+        starButton.setOnClickListener(v -> toggleBookmarkCurrent());
+        top.addView(starButton);
+        addressBar = new EditText(this);
+        addressBar.setHint("网址或搜索");
+        themeInput(addressBar);
+        addressBar.setSingleLine(true);
+        addressBar.setTextSize(15);
+        addressBar.setImeOptions(EditorInfo.IME_ACTION_GO);
+        addressBar.setSelectAllOnFocus(true);
+        themeGradientBg(addressBar, V023Logic.ROLE_FIELD, 10);
+        addressBar.setPadding(dp(12), dp(8), dp(12), dp(8));
+        addressBar.setOnEditorActionListener((v, actionId, event) -> {
+            navigate(addressBar.getText().toString());
+            return true;
+        });
+        addressBar.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) {
+                if (addressBar.hasFocus()) showSuggestions(s.toString());
+            }
+        });
+        addressBar.setOnFocusChangeListener((v, has) -> {
+            if (!has) hideSuggestions();
+        });
+        top.addView(addressBar, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView menu = new TextView(this);
+        menu.setText("⋯");
+        menu.setTextSize(22);
+        themeText(menu, V023Logic.ROLE_ACCENT);
+        menu.setPadding(dp(10), dp(2), dp(8), dp(6));
+        menu.setOnClickListener(v -> showPageMenu());
+        top.addView(menu);
+        browserPage.addView(top);
+
+        progress = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        progress.setMax(100);
+        progress.setVisibility(View.GONE);
+        browserPage.addView(progress, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(3)));
+
+        suggestBox = new LinearLayout(this);
+        suggestBox.setOrientation(LinearLayout.VERTICAL);
+        themeBg(suggestBox, V023Logic.ROLE_BG);
+        suggestBox.setVisibility(View.GONE);
+        browserPage.addView(suggestBox);
+
+        // 查找栏（默认隐藏）
+        findBar = new LinearLayout(this);
+        findBar.setOrientation(LinearLayout.HORIZONTAL);
+        findBar.setGravity(Gravity.CENTER_VERTICAL);
+        findBar.setPadding(dp(8), dp(4), dp(8), dp(4));
+        findInput = new EditText(this);
+        findInput.setHint("查找页内文字");
+        themeInput(findInput);
+        findInput.setSingleLine(true);
+        findInput.setTextSize(15);
+        findInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        findInput.setOnEditorActionListener((v, a, e) -> {
+            findInPage();
+            return true;
+        });
+        findBar.addView(findInput, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        findBar.addView(textButton("查找", v -> findInPage()));
+        findBar.addView(textButton("关闭", v -> {
+            findBar.setVisibility(View.GONE);
+            Tab t = currentTab();
+            if (t != null && t.session != null) t.session.getFinder().clear();
+        }));
+        findBar.setVisibility(View.GONE);
+        browserPage.addView(findBar);
+
+        contentFrame = new FrameLayout(this);
+        geckoView = new GeckoView(this);
+        contentFrame.addView(geckoView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        homePage = new ScrollView(this);
+        themeBg(homePage, V023Logic.ROLE_BG);
+        homeContent = new LinearLayout(this);
+        homeContent.setOrientation(LinearLayout.VERTICAL);
+        homePage.addView(homeContent);
+        contentFrame.addView(homePage, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        buildFabs();
+        buildEdgeGestures();
+        browserPage.addView(contentFrame, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // 底部 6 纯图标：后退/前进/主页/标签小方块/+/设置
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.HORIZONTAL);
+        bottom.setGravity(Gravity.CENTER);
+        bottom.setPadding(0, dp(4), 0, dp(4));
+        bottom.addView(bottomIcon("‹", v -> {
+            Tab t = currentTab();
+            if (t != null && t.canBack && !t.home) t.session.goBack();
+        }));
+        bottom.addView(bottomIcon("›", v -> {
+            Tab t = currentTab();
+            if (t != null && t.canForward && !t.home) t.session.goForward();
+        }));
+        TextView homeIcon = bottomIcon("⌂", v -> goHome());
+        homeIcon.setTextSize(19);
+        bottom.addView(homeIcon);
+        TextView tabIcon = bottomIcon("▢", v -> showTabsPage());
+        tabIcon.setTextSize(V024Logic.TAB_ICON_TEXT_SIZE);
+        bottom.addView(tabIcon);
+        bottom.addView(bottomIcon("+", v -> newTab(HOME, false, true)));
+        bottom.addView(bottomIcon("⚙", v -> showSettingsPage()));
+        browserPage.addView(bottom);
+
+        root.addView(browserPage, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private TextView bottomIcon(String glyph, View.OnClickListener click) {
+        TextView t = new TextView(this);
+        t.setText(glyph);
+        t.setTextSize(24);
+        themeText(t, V023Logic.ROLE_ICON);
+        t.setGravity(Gravity.CENTER);
+        t.setOnClickListener(click);
+        t.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        return t;
+    }
+
+    private void updateTabCount() {
+        // v0.2.3：多标签方块不显示数字（改回原样），保留空方法兼容调用点
+    }
+
+    private void goHome() {
+        Tab t = currentTab();
+        if (t != null) {
+            t.home = true;
+            showPage(browserPage);
+            showHome();
+            refreshHome();
+            syncAddressBar();
+        }
+    }
+
+    private void showSuggestions(String query) {
+        List<kotlin.Pair<String, String>> items = BrowserDataLogic.INSTANCE
+                .suggestions(query, history, bookmarks, 8);
+        suggestBox.removeAllViews();
+        if (items.isEmpty()) {
+            suggestBox.setVisibility(View.GONE);
+            return;
+        }
+        for (kotlin.Pair<String, String> item : items) {
+            TextView row = label(item.getFirst() + "\n" + item.getSecond(),
+                    14, fgColor());
+            row.setOnClickListener(v -> navigate(item.getSecond()));
+            suggestBox.addView(row);
+            suggestBox.addView(divider());
+        }
+        suggestBox.setVisibility(View.VISIBLE);
+    }
+
+    private void hideSuggestions() {
+        if (suggestBox != null) suggestBox.setVisibility(View.GONE);
+    }
+
+    private void findInPage() {
+        Tab t = currentTab();
+        String text = findInput.getText().toString();
+        if (t == null || t.session == null || text.isEmpty()) return;
+        t.session.getFinder().find(text, 0);
+    }
+
+    // ------------------------------------------------------------ 主页
+
+    private void refreshHome() {
+        if (homeContent == null) return;
+        homeContent.removeAllViews();
+        // v0.2.6：主页搜索框往下移居中（顶部留白 64->120dp）
+        LinearLayout searchRow = new LinearLayout(this);
+        searchRow.setOrientation(LinearLayout.HORIZONTAL);
+        searchRow.setGravity(Gravity.CENTER_VERTICAL);
+        searchRow.setPadding(dp(24), dp(V026Logic.HOME_SEARCH_TOP_PADDING_DP), dp(24), dp(20));
+        EditText search = new EditText(this);
+        search.setHint("搜索或输入网址");
+        themeInput(search);
+        search.setSingleLine(true);
+        search.setTextSize(16);
+        search.setImeOptions(EditorInfo.IME_ACTION_GO);
+        themeGradientBg(search, V023Logic.ROLE_FIELD, 22);
+        search.setPadding(dp(18), dp(12), dp(18), dp(12));
+        search.setOnEditorActionListener((v, a, e) -> {
+            navigate(search.getText().toString());
+            return true;
+        });
+        searchRow.addView(search, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        // v0.2.4：扫码入口改正方形扫码图标（四角取景框 + 中心方块）
+        ImageView scan = new ImageView(this);
+        scan.setImageBitmap(scanIconBitmap());
+        scan.setContentDescription("扫码");
+        scan.setPadding(dp(14), dp(8), dp(2), dp(8));
+        scan.setOnClickListener(v -> startQrScan());
+        searchRow.addView(scan, new LinearLayout.LayoutParams(
+                dp(V024Logic.SCAN_ICON_SIZE_DP) + dp(16),
+                dp(V024Logic.SCAN_ICON_SIZE_DP) + dp(16)));
+        homeContent.addView(searchRow);
+
+        // 快捷方式（默认只有 Google，长按编辑/删除，+ 添加）
+        LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        grid.setPadding(dp(24), 0, dp(24), dp(8));
+        LinearLayout row = null;
+        int col = 0;
+        for (HomeShortcut sc : shortcuts) {
+            if (col % 4 == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                grid.addView(row);
+            }
+            row.addView(shortcutCell(sc), new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            col++;
+        }
+        if (col % 4 == 0) {
+            row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            grid.addView(row);
+        }
+        TextView add = new TextView(this);
+        add.setText("＋\n添加");
+        add.setGravity(Gravity.CENTER);
+        add.setTextSize(14);
+        themeText(add, V023Logic.ROLE_MUTED);
+        add.setPadding(0, dp(14), 0, dp(14));
+        add.setOnClickListener(v -> editShortcut(null));
+        row.addView(add, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        homeContent.addView(grid);
+
+        // v0.2.6：书签/代理改正方形入口（与快捷方式同尺寸风格），
+        // 不再显示节点信息行；点按分别进书签二级页/代理页
+        LinearLayout entryRow = new LinearLayout(this);
+        entryRow.setOrientation(LinearLayout.HORIZONTAL);
+        entryRow.setPadding(dp(24), dp(8), dp(24), dp(8));
+        entryRow.addView(homeEntryCell("★", "书签",
+                        v -> showBookmarksPage()),
+                new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        entryRow.addView(homeEntryCell("⛨", "代理",
+                        v -> showProxyPage()),
+                new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        // 与快捷方式 4 列网格对齐的两个空位
+        entryRow.addView(new View(this), new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        entryRow.addView(new View(this), new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        homeContent.addView(entryRow);
+    }
+
+    /** 主页正方形入口（书签/代理）：52dp 圆角图标盒 + 下方文字。 */
+    private View homeEntryCell(String glyph, String label,
+            View.OnClickListener click) {
+        LinearLayout cell = new LinearLayout(this);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setGravity(Gravity.CENTER);
+        FrameLayout iconBox = new FrameLayout(this);
+        themeGradientBg(iconBox, V023Logic.ROLE_FIELD, 14);
+        TextView icon = new TextView(this);
+        icon.setText(glyph);
+        icon.setTextSize(20);
+        themeText(icon, V023Logic.ROLE_ACCENT);
+        icon.setGravity(Gravity.CENTER);
+        iconBox.addView(icon, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        cell.addView(iconBox, new LinearLayout.LayoutParams(
+                dp(V026Logic.HOME_ENTRY_BOX_DP),
+                dp(V026Logic.HOME_ENTRY_BOX_DP)));
+        TextView name = new TextView(this);
+        name.setText(label);
+        name.setTextSize(12);
+        themeText(name, V023Logic.ROLE_FG);
+        name.setGravity(Gravity.CENTER);
+        name.setMaxLines(1);
+        cell.addView(name);
+        cell.setPadding(0, dp(8), 0, dp(8));
+        cell.setContentDescription(label);
+        cell.setOnClickListener(click);
+        return cell;
+    }
+
+    /** 正方形扫码图标：强调色四角取景框 + 中心小方块，深浅随主题。 */
+    private Bitmap scanIconBitmap() {
+        int size = dp(V024Logic.SCAN_ICON_SIZE_DP) * 3;
+        Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(accentColor());
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(size * 0.09f);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        float inset = size * 0.08f;
+        float arm = size * 0.30f;
+        float end = size - inset;
+        // 四角 L 形取景框（整体正方形）
+        canvas.drawLine(inset, inset + arm, inset, inset, paint);
+        canvas.drawLine(inset, inset, inset + arm, inset, paint);
+        canvas.drawLine(end - arm, inset, end, inset, paint);
+        canvas.drawLine(end, inset, end, inset + arm, paint);
+        canvas.drawLine(end, end - arm, end, end, paint);
+        canvas.drawLine(end, end, end - arm, end, paint);
+        canvas.drawLine(inset + arm, end, inset, end, paint);
+        canvas.drawLine(inset, end, inset, end - arm, paint);
+        // 中心小方块 + 横线，扫码识别感
+        paint.setStyle(Paint.Style.FILL);
+        float c = size / 2f;
+        float half = size * 0.11f;
+        canvas.drawRect(c - half, c - half, c + half, c + half, paint);
+        return bitmap;
+    }
+
+    private View shortcutCell(HomeShortcut sc) {
+        LinearLayout cell = new LinearLayout(this);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setGravity(Gravity.CENTER);
+        FrameLayout iconBox = new FrameLayout(this);
+        themeGradientBg(iconBox, V023Logic.ROLE_FIELD, 14);
+        Bitmap favicon = faviconFor(sc.getUrl());
+        if (favicon != null) {
+            ImageView img = new ImageView(this);
+            img.setImageBitmap(favicon);
+            img.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            int pad = dp(10);
+            img.setPadding(pad, pad, pad, pad);
+            iconBox.addView(img, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+        } else {
+            TextView icon = new TextView(this);
+            String letter = sc.getTitle().isEmpty() ? "?"
+                    : sc.getTitle().substring(0, 1).toUpperCase(Locale.ROOT);
+            icon.setText(letter);
+            icon.setTextSize(20);
+            themeText(icon, V023Logic.ROLE_ACCENT);
+            icon.setGravity(Gravity.CENTER);
+            iconBox.addView(icon, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        cell.addView(iconBox, new LinearLayout.LayoutParams(dp(52), dp(52)));
+        TextView name = new TextView(this);
+        name.setText(sc.getTitle());
+        name.setTextSize(12);
+        themeText(name, V023Logic.ROLE_FG);
+        name.setGravity(Gravity.CENTER);
+        name.setMaxLines(1);
+        cell.addView(name);
+        cell.setPadding(0, dp(8), 0, dp(8));
+        cell.setOnClickListener(v -> navigate(sc.getUrl()));
+        cell.setOnLongClickListener(v -> {
+            editShortcut(sc);
+            return true;
+        });
+        return cell;
+    }
+
+    /**
+     * 主页收藏网站图标：内存/磁盘缓存命中直接用；未命中经内核
+     * （appRoute，fail-closed 不直连）抓首页声明的 icon + /favicon.ico
+     * 兜底，成功落盘缓存并刷新主页，失败 30 分钟退避、首字母占位。
+     */
+    private Bitmap faviconFor(String url) {
+        String host = FaviconLogic.INSTANCE.cacheKey(url);
+        if (host == null) return null;
+        Bitmap cached = faviconCache.get(host);
+        if (cached != null) return cached;
+        File cacheFile = new File(new File(getFilesDir(), "favicon"),
+                V022Logic.INSTANCE.faviconCacheFileName(host));
+        if (cacheFile.exists()) {
+            Bitmap disk = BitmapFactory.decodeFile(cacheFile.getAbsolutePath());
+            if (disk != null) {
+                faviconCache.put(host, disk);
+                return disk;
+            }
+            cacheFile.delete();
+        }
+        long lastFail = faviconFailAt.getOrDefault(host, 0L);
+        if (!V022Logic.INSTANCE.faviconRetryAllowed(lastFail,
+                System.currentTimeMillis())) {
+            return null;
+        }
+        if (!faviconInFlight.add(host)) return null;
+        new Thread(() -> {
+            Bitmap fetched = null;
+            try {
+                java.util.List<String> candidates = new ArrayList<>();
+                try {
+                    String html = ProxyHttp.INSTANCE.getText(
+                            FaviconLogic.INSTANCE.siteOrigin(url) + "/",
+                            proxy.appRoute(), null, 256 * 1024);
+                    candidates.addAll(FaviconLogic.INSTANCE
+                            .extractIconUrls(html, url));
+                } catch (Throwable ignored) {
+                }
+                String fallback = FaviconLogic.INSTANCE.fallbackIconUrl(url);
+                if (fallback != null && !candidates.contains(fallback)) {
+                    candidates.add(fallback);
+                }
+                for (String candidate : candidates) {
+                    try {
+                        kotlin.Pair<byte[], String> resp =
+                                ProxyHttp.INSTANCE.getBytes(candidate,
+                                        proxy.appRoute(), null,
+                                        512 * 1024, 8000, 10000);
+                        byte[] bytes = resp.getFirst();
+                        fetched = BitmapFactory.decodeByteArray(
+                                bytes, 0, bytes.length);
+                        if (fetched != null) break;
+                    } catch (Throwable ignored) {
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            faviconInFlight.remove(host);
+            if (fetched != null) {
+                faviconCache.put(host, fetched);
+                faviconFailAt.remove(host);
+                try {
+                    cacheFile.getParentFile().mkdirs();
+                    try (java.io.FileOutputStream out =
+                            new java.io.FileOutputStream(cacheFile)) {
+                        fetched.compress(Bitmap.CompressFormat.PNG, 100, out);
+                    }
+                } catch (Throwable ignored) {
+                }
+                handler.post(this::refreshHome);
+            } else {
+                faviconFailAt.put(host, System.currentTimeMillis());
+                log("[favicon] 抓取失败 " + host + "，首字母占位");
+            }
+        }, "favicon").start();
+        return null;
+    }
+
+    private void editShortcut(HomeShortcut existing) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        EditText titleInput = new EditText(this);
+        themeInput(titleInput);
+        titleInput.setHint("名称");
+        if (existing != null) titleInput.setText(existing.getTitle());
+        box.addView(titleInput);
+        EditText urlInput = new EditText(this);
+        themeInput(urlInput);
+        urlInput.setHint("网址 https://example.com");
+        if (existing != null) urlInput.setText(existing.getUrl());
+        box.addView(urlInput);
+        AlertDialog.Builder b = dialogBuilder()
+                .setTitle(existing == null ? "添加网站" : "编辑网站")
+                .setView(box)
+                .setPositiveButton("保存", (d, w) -> {
+                    String url = urlInput.getText().toString().trim();
+                    if (!url.startsWith("http")) url = "https://" + url;
+                    String title = titleInput.getText().toString().trim();
+                    if (title.isEmpty()) title = hostOf(url);
+                    HomeShortcut sc = new HomeShortcut(
+                            existing != null ? existing.getId()
+                                    : UUID.randomUUID().toString(),
+                            title, url);
+                    shortcuts = new ArrayList<>(BrowserDataLogic.INSTANCE
+                            .upsertShortcut(shortcuts, sc));
+                    saveBrowserData();
+                    refreshHome();
+                })
+                .setNegativeButton("取消", null);
+        if (existing != null) {
+            b.setNeutralButton("删除", (d, w) -> {
+                shortcuts = new ArrayList<>(BrowserDataLogic.INSTANCE
+                        .removeShortcut(shortcuts, existing.getId()));
+                saveBrowserData();
+                refreshHome();
+            });
+        }
+        b.show();
+    }
+
+    /** 主页延迟数字：当前生效侧（浏览器开看浏览器侧，只开系统看系统侧）。 */
+    private String latencyText() {
+        if (proxy.getBrowserEnabled()) return latencyText(ProxySide.BROWSER);
+        if (proxy.getSystemEnabled()) return latencyText(ProxySide.SYSTEM);
+        return "--";
+    }
+
+    private String latencyText(ProxySide side) {
+        boolean enabled = side == ProxySide.BROWSER
+                ? proxy.getBrowserEnabled() : proxy.getSystemEnabled();
+        boolean busy = side == ProxySide.BROWSER
+                ? browserLatencyBusy : systemLatencyBusy;
+        Long ms = side == ProxySide.BROWSER
+                ? browserLatencyMs : systemLatencyMs;
+        return V0211Logic.INSTANCE.latencyText(enabled, busy, ms);
+    }
+
+    private void measureLatency() {
+        if (proxy.getBrowserEnabled()) measureLatency(ProxySide.BROWSER);
+        else if (proxy.getSystemEnabled()) measureLatency(ProxySide.SYSTEM);
+    }
+
+    /** 分侧测延迟：点哪侧数字测哪侧，generate_204 经本侧出站（链式测整链）。 */
+    private void measureLatency(ProxySide side) {
+        measureLatency(side, false);
+    }
+
+    private void measureLatency(ProxySide side, boolean auto) {
+        if (side == ProxySide.BROWSER) {
+            if (browserLatencyBusy) return;
+            browserLatencyBusy = true;
+            browserLatencySignature = latencySignature(side);
+            browserLatencyAutoAtMs = SystemClock.elapsedRealtime();
+        } else {
+            if (systemLatencyBusy) return;
+            systemLatencyBusy = true;
+            systemLatencySignature = latencySignature(side);
+            systemLatencyAutoAtMs = SystemClock.elapsedRealtime();
+        }
+        refreshHome();
+        if ("proxy".equals(currentListKind)) showProxyPage();
+        proxy.measureLatency(side, ms -> {
+            handler.post(() -> {
+                if (side == ProxySide.BROWSER) {
+                    browserLatencyBusy = false;
+                    browserLatencyMs = ms;
+                } else {
+                    systemLatencyBusy = false;
+                    systemLatencyMs = ms;
+                }
+                refreshHome();
+                if ("proxy".equals(currentListKind)) showProxyPage();
+            });
+            return kotlin.Unit.INSTANCE;
+        });
+    }
+
+    /** 本侧测速签名（开关/选择/模式/链式），自动测速防重复用。 */
+    private String latencySignature(ProxySide side) {
+        NodeStore.State st = proxy.getState();
+        if (side == ProxySide.BROWSER) {
+            return V0212Logic.INSTANCE.latencySignature(
+                    proxy.getBrowserEnabled(), st.getSelectedId(),
+                    st.getDomesticId(), st.getForeignId(),
+                    st.getRouteMode().name(), proxy.chainEnabled(side));
+        }
+        return V0212Logic.INSTANCE.latencySignature(
+                proxy.getSystemEnabled(), st.getSystemSelectedId(),
+                st.getSystemDomesticId(), st.getSystemForeignId(),
+                st.getSystemRouteMode().name(), proxy.chainEnabled(side));
+    }
+
+    /**
+     * v0.2.12 延迟自动测：进代理页（force=false，从未测/过期才测）
+     * 与内核重建就绪后（force=true，开关打开/配置变化后测新配置）
+     * 各触发一次分侧 generate_204。没开的侧不测显示 --，测不通
+     * 显示 -- 不假装有数；无后台周期轮询，防耗电。分侧路径沿用
+     * v0.2.11（Clash API 按出站 tag，链式测整链，WG 例外同前）。
+     */
+    private void maybeAutoMeasureLatency(boolean force) {
+        if (!foreground) return;
+        long now = SystemClock.elapsedRealtime();
+        for (ProxySide side : ProxySide.values()) {
+            boolean enabled = side == ProxySide.BROWSER
+                    ? proxy.getBrowserEnabled() : proxy.getSystemEnabled();
+            boolean busy = side == ProxySide.BROWSER
+                    ? browserLatencyBusy : systemLatencyBusy;
+            String lastSig = side == ProxySide.BROWSER
+                    ? browserLatencySignature : systemLatencySignature;
+            long lastAt = side == ProxySide.BROWSER
+                    ? browserLatencyAutoAtMs : systemLatencyAutoAtMs;
+            if (V0212Logic.INSTANCE.shouldAutoMeasure(enabled, busy,
+                    latencySignature(side), lastSig, lastAt, now, force)) {
+                measureLatency(side, true);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 悬浮键
+
+    private TextView makeFab(String text, int bgColor, int cornerDp) {
+        TextView fab = new TextView(this);
+        fab.setText(text);
+        fab.setTextSize(15);
+        fab.setTextColor(Color.WHITE);
+        fab.setGravity(Gravity.CENTER);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(bgColor);
+        bg.setCornerRadius(dp(cornerDp));
+        fab.setBackground(bg);
+        fab.setElevation(dp(4));
+        return fab;
+    }
+
+    private void buildFabs() {
+        translateFab = makeFab("译", accentColor(), 22);
+        // 连接悬浮键一直显示（v0.2.5）：小长方形内「已连接/未连接」
+        vpnFab = makeFab("未连接",
+                V025Logic.INSTANCE.connectionFabColor(false),
+                V025Logic.CONNECTION_FAB_CORNER_DP);
+        vpnFab.setTextSize(12);
+        vpnFab.setTypeface(Typeface.DEFAULT_BOLD);
+        FrameLayout.LayoutParams lp1 = new FrameLayout.LayoutParams(dp(44), dp(44));
+        FrameLayout.LayoutParams lp2 = new FrameLayout.LayoutParams(
+                dp(V025Logic.CONNECTION_FAB_WIDTH_DP),
+                dp(V025Logic.CONNECTION_FAB_HEIGHT_DP));
+        contentFrame.addView(translateFab, lp1);
+        contentFrame.addView(vpnFab, lp2);
+        edgeHint = new TextView(this);
+        edgeHint.setText("‹");
+        edgeHint.setTextSize(28);
+        themeText(edgeHint, V023Logic.ROLE_ACCENT);
+        edgeHint.setVisibility(View.GONE);
+        contentFrame.addView(edgeHint, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
+        // 下拉刷新指示（v0.2.6）：顶部居中小胶囊，平时隐藏
+        pullRefreshHint = new TextView(this);
+        pullRefreshHint.setText("下拉刷新");
+        pullRefreshHint.setTextSize(13);
+        pullRefreshHint.setTextColor(Color.WHITE);
+        pullRefreshHint.setGravity(Gravity.CENTER);
+        pullRefreshHint.setPadding(dp(14), dp(6), dp(14), dp(6));
+        GradientDrawable hintBg = new GradientDrawable();
+        hintBg.setColor(0xCC000000);
+        hintBg.setCornerRadius(dp(16));
+        pullRefreshHint.setBackground(hintBg);
+        pullRefreshHint.setVisibility(View.GONE);
+        FrameLayout.LayoutParams hintLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        hintLp.topMargin = dp(12);
+        contentFrame.addView(pullRefreshHint, hintLp);
+        setupPullRefresh();
+        // 点按/长按/拖动统一在 attachDrag 里自管判定（v0.2.4）：
+        // 拖动位移超阈值取消长按，长按不动才触发，避免拖 vpn 就断开
+        attachDrag(translateFab, true, this::toggleTranslate,
+                this::showTranslateMenu);
+        attachDrag(vpnFab, false, this::showProxyPage, () -> {
+            // 长按断开两个开关；未连接时长按不做事（不弹提示）
+            if (!proxy.getBrowserEnabled() && !proxy.getSystemEnabled()) {
+                return;
+            }
+            proxy.setBrowserEnabled(false);
+            if (proxy.getSystemEnabled()) setSystemEnabled(false);
+            else applyCoreThen(null);
+            updateFabs();
+            refreshHome();
+            toast("代理已断开");
+        });
+        contentFrame.post(this::positionFabs);
+    }
+
+    private void positionFabs() {
+        int w = contentFrame.getWidth();
+        int h = contentFrame.getHeight();
+        if (w == 0 || h == 0) return;
+        placeFab(translateFab, settings.getTranslateFabXFraction(),
+                settings.getTranslateFabYFraction(), w, h);
+        placeFab(vpnFab, settings.getVpnFabXFraction(),
+                settings.getVpnFabYFraction(), w, h);
+    }
+
+    private void placeFab(View fab, float xFraction, float yFraction, int w, int h) {
+        int fw = fab.getLayoutParams() != null
+                ? fab.getLayoutParams().width : dp(44);
+        int fh = fab.getLayoutParams() != null
+                ? fab.getLayoutParams().height : dp(44);
+        float x = xFraction < 0 ? w - fw - dp(12) : xFraction * (w - fw);
+        float y = yFraction * (h - fh);
+        fab.setX(Math.max(0, Math.min(x, w - fw)));
+        fab.setY(Math.max(0, Math.min(y, h - fh)));
+    }
+
+    /**
+     * 悬浮键手势：全程消费触摸、自管点按/长按/拖动三判定。
+     * 位移超阈值 = 拖动（取消长按计时，只移动记位置）；
+     * 按住不动满长按时长 = 长按；其余抬手 = 点按。
+     * 旧版监听 return false 让 View 长按计时照跑、拖动后又消费 MOVE
+     * 使 View 无法取消长按，拖 vpn 超过长按时长就误触发断开。
+     */
+    private void attachDrag(View fab, boolean isTranslate,
+            Runnable onTap, Runnable onLongPress) {
+        final float[] down = new float[4];
+        final boolean[] moved = new boolean[1];
+        final boolean[] longPressed = new boolean[1];
+        final Runnable[] longPressTask = new Runnable[1];
+        fab.setOnTouchListener((v, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN: {
+                    down[0] = event.getRawX();
+                    down[1] = event.getRawY();
+                    down[2] = v.getX();
+                    down[3] = v.getY();
+                    moved[0] = false;
+                    longPressed[0] = false;
+                    v.setPressed(true);
+                    longPressTask[0] = () -> {
+                        if (!moved[0]) {
+                            longPressed[0] = true;
+                            v.setPressed(false);
+                            onLongPress.run();
+                        }
+                    };
+                    handler.postDelayed(longPressTask[0],
+                            V024Logic.FAB_LONG_PRESS_MS);
+                    return true;
+                }
+                case MotionEvent.ACTION_MOVE: {
+                    float dx = event.getRawX() - down[0];
+                    float dy = event.getRawY() - down[1];
+                    if (!moved[0] && V024Logic.INSTANCE.exceedsDragThreshold(
+                            dx, dy, dp(V024Logic.FAB_DRAG_THRESHOLD_DP))) {
+                        moved[0] = true;
+                        // 拖动开始：取消长按，绝不触发断开/菜单
+                        if (longPressTask[0] != null) {
+                            handler.removeCallbacks(longPressTask[0]);
+                        }
+                    }
+                    if (moved[0] && !longPressed[0]) {
+                        int w = contentFrame.getWidth();
+                        int h = contentFrame.getHeight();
+                        v.setX(Math.max(0, Math.min(down[2] + dx,
+                                w - v.getWidth())));
+                        v.setY(Math.max(0, Math.min(down[3] + dy,
+                                h - v.getHeight())));
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_UP: {
+                    if (longPressTask[0] != null) {
+                        handler.removeCallbacks(longPressTask[0]);
+                    }
+                    v.setPressed(false);
+                    if (longPressed[0]) return true;
+                    if (moved[0]) {
+                        // 贴边并记位置
+                        int w = contentFrame.getWidth();
+                        int h = contentFrame.getHeight();
+                        float targetX = v.getX() + v.getWidth() / 2f < w / 2f
+                                ? dp(8) : w - v.getWidth() - dp(8);
+                        v.animate().x(targetX).setDuration(150).start();
+                        float xFrac = (w - v.getWidth()) > 0
+                                ? targetX / (w - v.getWidth()) : 1f;
+                        float yFrac = (h - v.getHeight()) > 0
+                                ? v.getY() / (h - v.getHeight()) : 0.7f;
+                        if (isTranslate) {
+                            settings = copySettings(null, null, null, null, null,
+                                    null, xFrac, yFrac, null, null, null);
+                        } else {
+                            settings = copySettings(null, null, null, null, null,
+                                    null, null, null, xFrac, yFrac, null);
+                        }
+                        saveBrowserData();
+                    } else {
+                        onTap.run();
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_CANCEL: {
+                    if (longPressTask[0] != null) {
+                        handler.removeCallbacks(longPressTask[0]);
+                    }
+                    v.setPressed(false);
+                    return true;
+                }
+                default:
+                    return true;
+            }
+        });
+    }
+
+    private void updateFabs() {
+        updateTabCount();
+        if (translateFab == null) return;
+        Tab tab = currentTab();
+        boolean onWeb = tab != null && !tab.home
+                && browserPage.getVisibility() == View.VISIBLE;
+        boolean fabHidden = tab != null && AutoTranslateLogic.INSTANCE.matches(
+                settings.getTranslateFabHiddenDomains(), tab.url);
+        translateFab.setVisibility(onWeb && !fabHidden ? View.VISIBLE : View.GONE);
+        translateFab.setText(tab != null && tab.translated ? "原" : "译");
+        // 连接悬浮键一直显示（v0.2.5）：开/关代理都在，文案/底色随状态
+        boolean proxyOn = proxy.getBrowserEnabled() || proxy.getSystemEnabled();
+        vpnFab.setVisibility(browserPage.getVisibility() == View.VISIBLE
+                ? View.VISIBLE : View.GONE);
+        vpnFab.setText(V025Logic.INSTANCE.connectionFabText(proxyOn));
+        Drawable fabBg = vpnFab.getBackground();
+        if (fabBg instanceof GradientDrawable) {
+            ((GradientDrawable) fabBg).setColor(
+                    V025Logic.INSTANCE.connectionFabColor(proxyOn));
+        }
+    }
+
+    // ------------------------------------------------------------ 边缘手势
+
+    /**
+     * 下拉刷新（v0.2.6，v0.2.10 修误触发）：只观察 GeckoView 触摸
+     * 不拦截（return false，页面滚动/点击照常），页面在顶部
+     * （ScrollDelegate scrollY<=0）时竖直下拉超触发距离松手 reload。
+     * v0.2.10 三道门（V0210Logic）：设置开关关、muse.ai（含子域）、
+     * 触点下内部滚动容器还能往上滚（扩展桥上报，见 content.js 的
+     * pull-scroll-state）时都不刷新。内部容器滚到顶后桥上报变
+     * false 并重置下拉起点，须再继续拉满触发距离才刷新。
+     * 起点在左右边缘手势区、主页、全屏、横向滑动占主导时同样不触发。
+     */
+    private boolean pullInnerBlocksRefresh(Tab t) {
+        return pullInnerCanScrollUp
+                && V0210Logic.INSTANCE.innerStateApplies(
+                        pullInnerReportAtMs, pullGestureStartMs,
+                        pullInnerReportUrl, t != null ? t.url : "");
+    }
+
+    private boolean pullRefreshDecision(Tab t, View v, float dy, float dx,
+            int thresholdDp) {
+        return V0210Logic.INSTANCE.pullRefreshShouldTrigger(
+                settings.getPullRefreshEnabled(), t.url,
+                pullInnerBlocksRefresh(t),
+                dy, dx, t.scrollY, dp(thresholdDp),
+                pullStartX, v.getWidth(),
+                dp(V026Logic.EDGE_GESTURE_ZONE_DP),
+                t.home, fullscreen);
+    }
+
+    private void setupPullRefresh() {
+        geckoView.setOnTouchListener((v, event) -> {
+            Tab t = currentTab();
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    pullStartX = event.getX();
+                    pullStartY = event.getY();
+                    pullLastMoveY = event.getY();
+                    pullGestureStartMs = SystemClock.uptimeMillis();
+                    pullTracking = t != null && !t.home && !fullscreen
+                            && settings.getPullRefreshEnabled()
+                            && !V0210Logic.INSTANCE
+                                    .isPullRefreshExcludedHost(t.url)
+                            && t.scrollY <= 0
+                            && event.getPointerCount() == 1;
+                    break;
+                case MotionEvent.ACTION_MOVE: {
+                    pullLastMoveY = event.getY();
+                    if (!pullTracking || t == null) break;
+                    float dy = event.getY() - pullStartY;
+                    float dx = event.getX() - pullStartX;
+                    boolean show = pullRefreshDecision(t, v, dy, dx,
+                            V026Logic.PULL_REFRESH_SHOW_DP);
+                    if (show) {
+                        pullRefreshHint.setText(V026Logic.INSTANCE
+                                .pullRefreshHint(dy,
+                                        dp(V026Logic
+                                                .PULL_REFRESH_TRIGGER_DP)));
+                        pullRefreshHint.setVisibility(View.VISIBLE);
+                    } else {
+                        pullRefreshHint.setVisibility(View.GONE);
+                    }
+                    break;
+                }
+                case MotionEvent.ACTION_UP: {
+                    pullRefreshHint.setVisibility(View.GONE);
+                    if (pullTracking && t != null && t.session != null) {
+                        float dy = event.getY() - pullStartY;
+                        float dx = event.getX() - pullStartX;
+                        if (pullRefreshDecision(t, v, dy, dx,
+                                V026Logic.PULL_REFRESH_TRIGGER_DP)) {
+                            log("[page] 下拉刷新 " + hostOf(t.url));
+                            t.session.reload();
+                        }
+                    }
+                    pullTracking = false;
+                    break;
+                }
+                default:
+                    pullRefreshHint.setVisibility(View.GONE);
+                    pullTracking = false;
+                    break;
+            }
+            return false; // 不拦截：页面照常滚动/点击
+        });
+    }
+
+    private void buildEdgeGestures() {
+        for (int side = 0; side < 2; side++) {
+            final boolean left = side == 0;
+            View strip = new View(this);
+            themeBg(strip, V023Logic.ROLE_TRANSPARENT);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    dp(20), ViewGroup.LayoutParams.MATCH_PARENT,
+                    left ? Gravity.START : Gravity.END);
+            contentFrame.addView(strip, lp);
+            strip.post(() -> {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    strip.setSystemGestureExclusionRects(java.util.Collections
+                            .singletonList(new android.graphics.Rect(
+                                    0, 0, strip.getWidth(), strip.getHeight())));
+                }
+            });
+            final float[] startX = new float[1];
+            strip.setOnTouchListener((v, event) -> {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        startX[0] = event.getRawX();
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = event.getRawX() - startX[0];
+                        boolean trigger = left ? dx > dp(24) : dx < -dp(24);
+                        if (trigger) {
+                            edgeHint.setText(left ? "‹" : "›");
+                            FrameLayout.LayoutParams hintLp =
+                                    (FrameLayout.LayoutParams) edgeHint
+                                            .getLayoutParams();
+                            hintLp.gravity = Gravity.CENTER_VERTICAL
+                                    | (left ? Gravity.START : Gravity.END);
+                            edgeHint.setLayoutParams(hintLp);
+                            edgeHint.setVisibility(View.VISIBLE);
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP: {
+                        float dx = event.getRawX() - startX[0];
+                        edgeHint.setVisibility(View.GONE);
+                        Tab t = currentTab();
+                        if (t != null && !t.home) {
+                            if (left && dx > dp(56) && t.canBack) t.session.goBack();
+                            if (!left && dx < -dp(56) && t.canForward) {
+                                t.session.goForward();
+                            }
+                        }
+                        return true;
+                    }
+                    default:
+                        edgeHint.setVisibility(View.GONE);
+                        return true;
+                }
+            });
+        }
+    }
+
+    // ------------------------------------------------------------ 列表页脚手架
+
+    private void buildListPage() {
+        listPage = new LinearLayout(this);
+        listPage.setOrientation(LinearLayout.VERTICAL);
+        themeBg(listPage, V023Logic.ROLE_BG);
+        listHeader = new LinearLayout(this);
+        listHeader.setOrientation(LinearLayout.HORIZONTAL);
+        listHeader.setGravity(Gravity.CENTER_VERTICAL);
+        listPage.addView(listHeader, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        listScroll = new ScrollView(this);
+        listScroll.setFillViewport(true);
+        listContent = new LinearLayout(this);
+        listContent.setOrientation(LinearLayout.VERTICAL);
+        listScroll.addView(listContent, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        // v0.2.9：内容区显式 weight 占满剩余高度，页脚贴底，
+        // 不靠 wrap_content 隐式撑开（代理页空白回归）
+        listPage.addView(listScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0,
+                V029Logic.LIST_CONTENT_WEIGHT));
+        listFooter = new LinearLayout(this);
+        listFooter.setOrientation(LinearLayout.VERTICAL);
+        listPage.addView(listFooter, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(listPage, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        listPage.setVisibility(View.GONE);
+    }
+
+    private void openListPage(String kind, String title) {
+        currentListKind = kind;
+        listHeader.removeAllViews();
+        listContent.removeAllViews();
+        listFooter.removeAllViews();
+        // v0.2.9：重置标签页贴底布局残留（minimumHeight/滚动位置），
+        // 否则切到代理页内容被顶出可视区只剩开关；同时收键盘并
+        // 重新派发 insets，清掉残留 IME 底部 padding 把页脚顶到中间
+        if (V029Logic.INSTANCE.shouldResetListState(kind)) {
+            listContent.setMinimumHeight(0);
+            listScroll.scrollTo(0, 0);
+            listScroll.post(() -> listScroll.scrollTo(0, 0));
+            View focused = getCurrentFocus();
+            if (focused != null) {
+                focused.clearFocus();
+                InputMethodManager imm = (InputMethodManager)
+                        getSystemService(INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.hideSoftInputFromWindow(focused.getWindowToken(), 0);
+                }
+            }
+            root.requestApplyInsets();
+        }
+        listHeader.addView(textButton("‹ 返回", v -> {
+            showPage(browserPage);
+            updateFabs();
+        }));
+        TextView t = label(title, 17, fgColor());
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        listHeader.addView(t, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        showPage(listPage);
+        updateFabs();
+    }
+
+    private void showPage(View page) {
+        browserPage.setVisibility(page == browserPage ? View.VISIBLE : View.GONE);
+        listPage.setVisibility(page == listPage ? View.VISIBLE : View.GONE);
+        logPage.setVisibility(page == logPage ? View.VISIBLE : View.GONE);
+        if (errorPage != null) {
+            errorPage.setVisibility(page == errorPage ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    // ------------------------------------------------------------ 标签页
+
+    private void showTabsPage() {
+        openListPage("tabs", "标签");
+        // 贴底从下往上排：用 spacer 把列表推到底部，最新在最下
+        View spacer = new View(this);
+        listContent.addView(spacer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        listContent.setMinimumHeight(getResources().getDisplayMetrics().heightPixels
+                - dp(220));
+        for (int i = 0; i < tabs.size(); i++) {
+            final int index = i;
+            Tab tab = tabs.get(i);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(16), dp(13), dp(8), dp(13));
+            TextView title = new TextView(this);
+            title.setText((i == activeTab ? "✓ " : "")
+                    + (tab.incognito ? "无痕 · " : "")
+                    + (tab.home ? "主页" : tab.title));
+            title.setTextSize(16);
+            themeText(title, V023Logic.ROLE_FG);
+            title.setMaxLines(1);
+            row.addView(title, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView close = new TextView(this);
+            close.setText("✕");
+            close.setTextSize(16);
+            themeText(close, V023Logic.ROLE_MUTED);
+            close.setPadding(dp(12), dp(4), dp(12), dp(4));
+            close.setOnClickListener(v -> {
+                closeTab(index);
+                showTabsPage();
+            });
+            row.addView(close);
+            row.setOnClickListener(v -> switchTab(index));
+            listContent.addView(row);
+            listContent.addView(divider());
+        }
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.CENTER);
+        footer.addView(textButton("新标签", v -> newTab(HOME, false, true)));
+        footer.addView(textButton("无痕标签", v -> newTab(HOME, true, true)));
+        if (!recentlyClosed.isEmpty()) {
+            footer.addView(textButton("最近关闭", v -> showRecentlyClosed()));
+        }
+        listFooter.addView(footer);
+    }
+
+    private void showRecentlyClosed() {
+        String[] items = new String[recentlyClosed.size()];
+        for (int i = 0; i < items.length; i++) {
+            items[i] = recentlyClosed.get(i).getTitle();
+        }
+        dialogBuilder()
+                .setTitle("最近关闭")
+                .setItems(items, (d, which) ->
+                        openUrlNewTab(recentlyClosed.get(which).getUrl(), false))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    // ------------------------------------------------------------ 书签/历史
+
+    private void toggleBookmarkCurrent() {
+        Tab tab = currentTab();
+        if (tab == null || tab.home || !tab.url.startsWith("http")) return;
+        List<Bookmark> next = BrowserDataLogic.INSTANCE.toggleBookmark(
+                bookmarks, tab.title, tab.url);
+        bookmarks.clear();
+        bookmarks.addAll(next);
+        saveBrowserData();
+        syncAddressBar();
+        toast(BrowserDataLogic.INSTANCE.isBookmarked(bookmarks, tab.url)
+                ? "已收藏" : "已取消收藏");
+    }
+
+    private void showBookmarksPage() {
+        openListPage("bookmarks", "书签");
+        listHeader.addView(textButton("添加", v -> editBookmark(null)));
+        if (bookmarks.isEmpty()) {
+            listContent.addView(label("还没有书签", 14, mutedColor()));
+        }
+        for (Bookmark bm : new ArrayList<>(bookmarks)) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(16), dp(12), dp(8), dp(12));
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            TextView t = new TextView(this);
+            t.setText(bm.getTitle());
+            t.setTextSize(16);
+            themeText(t, V023Logic.ROLE_FG);
+            t.setMaxLines(1);
+            texts.addView(t);
+            TextView u = new TextView(this);
+            u.setText(bm.getUrl());
+            u.setTextSize(12);
+            themeText(u, V023Logic.ROLE_MUTED);
+            u.setMaxLines(1);
+            texts.addView(u);
+            row.addView(texts, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView edit = new TextView(this);
+            edit.setText("编辑");
+            themeText(edit, V023Logic.ROLE_ACCENT);
+            edit.setPadding(dp(10), dp(6), dp(10), dp(6));
+            edit.setOnClickListener(v -> editBookmark(bm));
+            row.addView(edit);
+            row.setOnClickListener(v -> navigate(bm.getUrl()));
+            row.setOnLongClickListener(v -> {
+                dialogBuilder()
+                        .setTitle(bm.getTitle())
+                        .setItems(new String[]{"新标签打开", "编辑", "删除"},
+                                (d, which) -> {
+                                    if (which == 0) openUrlNewTab(bm.getUrl(), false);
+                                    if (which == 1) editBookmark(bm);
+                                    if (which == 2) {
+                                        bookmarks.remove(bm);
+                                        saveBrowserData();
+                                        showBookmarksPage();
+                                    }
+                                })
+                        .show();
+                return true;
+            });
+            listContent.addView(row);
+            listContent.addView(divider());
+        }
+    }
+
+    private void editBookmark(Bookmark existing) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        EditText titleInput = new EditText(this);
+        themeInput(titleInput);
+        titleInput.setHint("标题");
+        if (existing != null) titleInput.setText(existing.getTitle());
+        box.addView(titleInput);
+        EditText urlInput = new EditText(this);
+        themeInput(urlInput);
+        urlInput.setHint("网址");
+        if (existing != null) urlInput.setText(existing.getUrl());
+        box.addView(urlInput);
+        dialogBuilder()
+                .setTitle(existing == null ? "添加书签" : "编辑书签")
+                .setView(box)
+                .setPositiveButton("保存", (d, w) -> {
+                    Bookmark validated = BrowserDataLogic.INSTANCE
+                            .validateBookmarkInput(titleInput.getText().toString(),
+                                    urlInput.getText().toString());
+                    if (validated == null) {
+                        toast("网址格式不正确");
+                        return;
+                    }
+                    List<Bookmark> next;
+                    if (existing == null) {
+                        next = BrowserDataLogic.INSTANCE.addBookmark(
+                                bookmarks, validated.getTitle(),
+                                validated.getUrl());
+                    } else {
+                        next = BrowserDataLogic.INSTANCE.updateBookmark(
+                                bookmarks, existing.getUrl(),
+                                titleInput.getText().toString(),
+                                urlInput.getText().toString());
+                    }
+                    bookmarks.clear();
+                    bookmarks.addAll(next);
+                    saveBrowserData();
+                    showBookmarksPage();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showHistoryPage() {
+        openListPage("history", "历史记录");
+        listHeader.addView(textButton("清空", v -> {
+            history.clear();
+            saveBrowserData();
+            showHistoryPage();
+        }));
+        if (history.isEmpty()) {
+            listContent.addView(label("还没有历史记录", 14, mutedColor()));
+        }
+        SimpleDateFormat fmt = new SimpleDateFormat("MM-dd HH:mm", Locale.ROOT);
+        for (HistoryEntry entry : new ArrayList<>(history)) {
+            viaRow(entry.getTitle(),
+                    fmt.format(new Date(entry.getVisitedAt())) + " · "
+                            + hostOf(entry.getUrl()),
+                    null, v -> navigate(entry.getUrl()));
+        }
+    }
+
+    // ------------------------------------------------------------ 下载列表
+
+    private void showDownloadsPage() {
+        openListPage("downloads", "下载列表");
+        if (downloads.isEmpty()) {
+            listContent.addView(label("还没有下载", 14, mutedColor()));
+        }
+        for (DownloadRecord d : new ArrayList<>(downloads)) {
+            String subtitle;
+            if ("RUNNING".equals(d.getStatus())) {
+                subtitle = DownloadSpeedLogic.INSTANCE.progressLabel(
+                        d.getDownloadedBytes(), d.getTotalBytes(),
+                        d.getSpeedBytesPerSec());
+            } else if ("DONE".equals(d.getStatus())) {
+                subtitle = "已完成 · " + DownloadSpeedLogic.INSTANCE
+                        .formatBytes(d.getDownloadedBytes());
+            } else {
+                subtitle = "失败" + (d.getError() != null ? " · " + d.getError() : "");
+            }
+            // v0.2.8：点一下进行中下载就停止；已完成点按打开；
+            // 长按菜单与右侧「⋯」保留
+            TextView titleView = viaRow(d.getFileName(), subtitle, "⋯",
+                    v -> onDownloadTap(d));
+            // 长按整行出取消/删除菜单（v0.2.5 修复）：旧版监听挂在
+            // 行内文字容器上，箭头/右侧区域长按无反应且无可见入口；
+            // 现在整行+所有子 View 都挂长按，右侧「⋯」点按也出菜单
+            View rowView = (View) titleView.getParent().getParent();
+            attachDownloadLongPress(rowView, d);
+            attachDownloadTap(rowView, d);
+            // 右侧「⋯」点按直接出菜单（已完成也不用先打开文件）
+            if (rowView instanceof ViewGroup) {
+                ViewGroup rowGroup = (ViewGroup) rowView;
+                for (int i = 0; i < rowGroup.getChildCount(); i++) {
+                    View child = rowGroup.getChildAt(i);
+                    if (child instanceof TextView
+                            && "⋯".equals(((TextView) child).getText().toString())) {
+                        child.setPadding(dp(12), dp(8), dp(4), dp(8));
+                        child.setOnClickListener(v -> showDownloadMenu(d));
+                    }
+                }
+            }
+        }
+    }
+
+    /** 下载点按：进行中停止、已完成打开、其余出菜单。 */
+    private void onDownloadTap(DownloadRecord d) {
+        String action = V028Logic.INSTANCE.downloadTapAction(
+                d.getStatus(), d.getLocalUri() != null);
+        if ("取消下载".equals(action)) cancelDownload(d);
+        else if ("打开".equals(action)) openDownloadedFile(d);
+        else showDownloadMenu(d);
+    }
+
+    /** 下载行点按挂整行+子 View（右侧「⋯」之后单独覆盖为菜单）。 */
+    private void attachDownloadTap(View view, DownloadRecord d) {
+        view.setOnClickListener(v -> onDownloadTap(d));
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                attachDownloadTap(group.getChildAt(i), d);
+            }
+        }
+    }
+
+    /** 下载行长按：整行及全部子 View 都触发（子 View 会吃掉触摸）。 */
+    private void attachDownloadLongPress(View view, DownloadRecord d) {
+        view.setOnLongClickListener(v -> {
+            showDownloadMenu(d);
+            return true;
+        });
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                attachDownloadLongPress(group.getChildAt(i), d);
+            }
+        }
+    }
+
+    private void showDownloadMenu(DownloadRecord d) {
+        java.util.List<String> items = new ArrayList<>(
+                V025Logic.INSTANCE.downloadMenuActions(
+                        d.getStatus(), d.getLocalUri() != null));
+        dialogBuilder()
+                .setTitle(d.getFileName())
+                .setItems(items.toArray(new String[0]), (dlg, which) -> {
+                    String action = items.get(which);
+                    if ("打开".equals(action)) openDownloadedFile(d);
+                    else if ("取消下载".equals(action)) cancelDownload(d);
+                    else if ("删除".equals(action)) deleteDownload(d);
+                })
+                .show();
+    }
+
+    private void cancelDownload(DownloadRecord d) {
+        cancelledDownloadIds.add(d.getId());
+        DownloadManager.INSTANCE.cancel(d.getId());
+        InputStream stream = externalDownloadStreams.remove(d.getId());
+        if (stream != null) {
+            try { stream.close(); } catch (Exception ignored) { }
+        }
+        DownloadNotifier.INSTANCE.cancel(this, d.getId());
+        upsertDownload(copyDownload(d, "FAILED", d.getDownloadedBytes(),
+                null, "已取消", 0));
+        toast("已取消下载");
+    }
+
+    private void deleteDownload(DownloadRecord d) {
+        if (V022Logic.INSTANCE.canCancelDownload(d.getStatus())) {
+            cancelledDownloadIds.add(d.getId());
+            DownloadManager.INSTANCE.cancel(d.getId());
+            InputStream stream = externalDownloadStreams.remove(d.getId());
+            if (stream != null) {
+                try { stream.close(); } catch (Exception ignored) { }
+            }
+        }
+        deletedDownloadIds.add(d.getId());
+        downloads.removeIf(r -> r.getId().equals(d.getId()));
+        DownloadNotifier.INSTANCE.cancel(this, d.getId());
+        if (d.getLocalUri() != null) {
+            try {
+                Uri uri = Uri.parse(d.getLocalUri());
+                if ("content".equals(uri.getScheme())) {
+                    getContentResolver().delete(uri, null, null);
+                } else if ("file".equals(uri.getScheme())) {
+                    new File(uri.getPath()).delete();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        saveBrowserData();
+        showDownloadsPage();
+        toast("已删除");
+    }
+
+    private void openDownloadedFile(DownloadRecord d) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(Uri.parse(d.getLocalUri()),
+                    d.getMimeType() != null ? d.getMimeType() : "*/*");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(intent);
+        } catch (Exception e) {
+            toast("打不开这个文件");
+        }
+    }
+
+    private void upsertDownload(DownloadRecord record) {
+        if (deletedDownloadIds.contains(record.getId())) return;
+        handler.post(() -> {
+            if (deletedDownloadIds.contains(record.getId())) return;
+            for (int i = 0; i < downloads.size(); i++) {
+                if (downloads.get(i).getId().equals(record.getId())) {
+                    downloads.set(i, record);
+                    saveBrowserData();
+                    if ("downloads".equals(currentListKind)
+                            && listPage.getVisibility() == View.VISIBLE) {
+                        showDownloadsPage();
+                    }
+                    return;
+                }
+            }
+            downloads.add(0, record);
+            saveBrowserData();
+        });
+    }
+
+    // ------------------------------------------------------------ 代理页
+
+    private void showProxyPage() {
+        openListPage("proxy", "代理");
+        listHeader.addView(textButton("+", v ->
+                dialogBuilder()
+                        .setItems(new String[]{"导入节点", "从剪贴板导入",
+                                        "扫码导入节点"},
+                                (d, which) -> {
+                                    if (which == 0) importNodeDialog();
+                                    else if (which == 1) importFromClipboard();
+                                    else startQrScanForNode();
+                                })
+                        .show()));
+        if ("subscription".equals(proxyTab)) {
+            buildSubscriptionTab();
+        } else {
+            buildSideTab("system".equals(proxyTab)
+                    ? ProxySide.SYSTEM : ProxySide.BROWSER);
+        }
+        // 底部三列（v0.2.11）：系统/浏览器/订阅每列开关在名字正上方，
+        // 三个开关同时可见可直接开关，点名字切到那一页选节点。
+        // 系统/浏览器开关旁各显示本侧延迟（点数字重测），订阅无延迟。
+        // 页脚固定高度显式布局（v0.2.8 塌陷教训：不靠 wrap 撑高，
+        // 内容区 weight=1 占剩余高度，不被页脚顶出屏幕）。
+        LinearLayout columns = new LinearLayout(this);
+        columns.setOrientation(LinearLayout.HORIZONTAL);
+        columns.setGravity(Gravity.CENTER_VERTICAL);
+        columns.addView(proxyColumn("系统", "system", ProxySide.SYSTEM),
+                new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        columns.addView(proxyColumn("浏览器", "browser", ProxySide.BROWSER),
+                new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        columns.addView(proxyColumn("订阅", "subscription", null),
+                new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        listFooter.addView(grayBar());
+        listFooter.addView(columns, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(V0211Logic.PROXY_FOOTER_COLUMNS_DP)));
+        // v0.2.12：进代理页自动测已开侧延迟（过期/从未测才测，
+        // 本方法被测速回调重建调用时 busy/签名守卫防重复触发）
+        maybeAutoMeasureLatency(false);
+    }
+
+    /**
+     * 代理页底部一列：上行开关（+本侧延迟，订阅列无），下行名字。
+     * 开关放大红色（themeProxySwitch），名字点按切页，当前页名字
+     * 强调色加粗。side=null 表示订阅列。
+     */
+    private LinearLayout proxyColumn(String title, String key, ProxySide side) {
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setGravity(Gravity.CENTER);
+
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER);
+        Switch sw = new Switch(this);
+        themeProxySwitch(sw);
+        if (side == null) {
+            sw.setChecked(proxy.getState().getSubscriptionEnabled());
+            sw.setOnCheckedChangeListener((b, checked) -> {
+                // 订阅开关关时节点保留可选，只停 24h 自动更新（同 z）
+                proxy.setSubscriptionEnabled(checked);
+                if (checked) maybeAutoUpdateSubscriptions();
+                showProxyPage();
+            });
+        } else {
+            boolean enabled = side == ProxySide.BROWSER
+                    ? proxy.getBrowserEnabled() : proxy.getSystemEnabled();
+            sw.setChecked(enabled);
+            sw.setOnCheckedChangeListener((b, checked) -> {
+                if (side == ProxySide.BROWSER) {
+                    proxy.setBrowserEnabled(checked);
+                    applyCoreThen(null);
+                } else {
+                    setSystemEnabled(checked);
+                }
+                updateFabs();
+                refreshHome();
+                handler.postDelayed(this::showProxyPage, 350);
+            });
+        }
+        topRow.addView(sw);
+        if (side != null) {
+            TextView latency = new TextView(this);
+            latency.setText(latencyText(side));
+            latency.setTextSize(12);
+            themeText(latency, V023Logic.ROLE_MUTED);
+            latency.setPadding(dp(8), dp(6), dp(2), dp(6));
+            latency.setOnClickListener(v -> measureLatency(side));
+            topRow.addView(latency);
+        }
+        column.addView(topRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+
+        TextView name = new TextView(this);
+        name.setText(title);
+        name.setTextSize(15);
+        name.setGravity(Gravity.CENTER);
+        boolean selected = key.equals(proxyTab);
+        themeText(name, selected
+                ? V023Logic.ROLE_ACCENT : V023Logic.ROLE_MUTED);
+        name.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        name.setPadding(0, dp(2), 0, dp(8));
+        name.setOnClickListener(v -> {
+            proxyTab = key;
+            showProxyPage();
+        });
+        column.addView(name, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        return column;
+    }
+
+    private void buildSideTab(ProxySide side) {
+        NodeStore.State state = proxy.getState();
+        RouteMode mode = side == ProxySide.BROWSER
+                ? state.getRouteMode() : state.getSystemRouteMode();
+        String selectedId = side == ProxySide.BROWSER
+                ? state.getSelectedId() : state.getSystemSelectedId();
+        String domesticId = side == ProxySide.BROWSER
+                ? state.getDomesticId() : state.getSystemDomesticId();
+        String foreignId = side == ProxySide.BROWSER
+                ? state.getForeignId() : state.getSystemForeignId();
+
+        // 模式横排
+        LinearLayout modes = new LinearLayout(this);
+        modes.setOrientation(LinearLayout.HORIZONTAL);
+        modes.setPadding(dp(12), dp(8), dp(12), dp(4));
+        for (RouteMode m : RouteMode.values()) {
+            TextView b = new TextView(this);
+            b.setText(m.getLabel());
+            b.setTextSize(15);
+            b.setGravity(Gravity.CENTER);
+            b.setPadding(0, dp(8), 0, dp(8));
+            boolean selected = m == mode;
+            themeText(b, selected
+                    ? V023Logic.ROLE_WHITE : V023Logic.ROLE_ACCENT);
+            themeGradientBg(b, selected
+                    ? V023Logic.ROLE_ACCENT : V023Logic.ROLE_FIELD, 9);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, dp(V029Logic.PROXY_MODE_BUTTON_DP), 1f);
+            lp.setMargins(dp(4), 0, dp(4), 0);
+            b.setLayoutParams(lp);
+            b.setOnClickListener(v -> {
+                proxy.setMode(side, m);
+                applyCoreThen(null);
+                showProxyPage();
+            });
+            modes.addView(b);
+        }
+        listContent.addView(modes);
+        listContent.addView(grayBar());
+
+        // 国内/国外折叠（自动模式选节点；链式复用这两个选择做前置/落地）
+        addCollapseSection(side, "国内", domesticId, true);
+        addCollapseSection(side, "国外", foreignId, false);
+        // 链式代理开关（v0.2.11，每侧独立，默认关）：国内前置→国外落地，
+        // 只走国外的流量进链。开启先校验，未选齐/选重/协议不兼容
+        // 明确提示并阻止开启，不生成坏配置。
+        boolean chainOn = proxy.chainEnabled(side);
+        viaSwitchRow("链式代理",
+                V0211Logic.INSTANCE.chainSubtitle(chainOn,
+                        proxy.nodeById(domesticId),
+                        proxy.nodeById(foreignId)),
+                chainOn,
+                (b, checked) -> {
+                    String error = proxy.setChainEnabled(side, checked);
+                    if (error != null) {
+                        toast(error);
+                        showProxyPage();
+                        return;
+                    }
+                    applyCoreThen(null);
+                    showProxyPage();
+                },
+                V0212Logic.SWITCH_CHAIN);
+        listContent.addView(grayBar());
+
+        List<NodeProfile> manual = new ArrayList<>();
+        Map<String, List<NodeProfile>> bySub = new LinkedHashMap<>();
+        for (NodeProfile n : state.getNodes()) {
+            if (n.getSubscriptionId() == null) manual.add(n);
+            else bySub.computeIfAbsent(n.getSubscriptionId(),
+                    k -> new ArrayList<>()).add(n);
+        }
+        if (state.getNodes().isEmpty()) {
+            return;
+        }
+        // 本地导入节点单独可折叠列表（v0.2.4，与订阅分组分开，
+        // 展开/收起状态持久化记住；点选/编辑/删除/国内国外不受影响）
+        if (!manual.isEmpty()) {
+            boolean localExpanded = settings.getLocalNodesExpanded();
+            viaRow(V024Logic.LOCAL_GROUP_TITLE,
+                    V024Logic.INSTANCE.localGroupSubtitle(manual.size()),
+                    localExpanded ? "▾" : "▸",
+                    v -> {
+                        setLocalNodesExpanded(!localExpanded);
+                        showProxyPage();
+                    });
+            if (localExpanded) {
+                for (NodeProfile node : manual) {
+                    addNodeRow(side, node, selectedId, domesticId,
+                            foreignId, null);
+                }
+            }
+        }
+        // 订阅节点分组（可展开点选）
+        for (Map.Entry<String, List<NodeProfile>> e : bySub.entrySet()) {
+            String subName = subscriptionName(e.getKey());
+            String key = side.name() + "-sub-" + e.getKey();
+            boolean expanded = expandedKeys.contains(key);
+            viaRow(subName, e.getValue().size() + " 个节点", expanded ? "▾" : "▸",
+                    v -> {
+                        if (expanded) expandedKeys.remove(key);
+                        else expandedKeys.add(key);
+                        showProxyPage();
+                    });
+            if (expanded) {
+                for (NodeProfile node : e.getValue()) {
+                    addNodeRow(side, node, selectedId, domesticId, foreignId,
+                            subName);
+                }
+            }
+        }
+        listContent.addView(grayBar());
+        listContent.addView(textButton("重连内核", v -> applyCoreThen(null, true)));
+    }
+
+    private String subscriptionName(String id) {
+        for (NodeStore.Subscription sub : proxy.getState().getSubscriptions()) {
+            if (sub.getId().equals(id)) {
+                return sub.getName().isEmpty() ? "订阅" : sub.getName();
+            }
+        }
+        return "订阅";
+    }
+
+    private void addCollapseSection(ProxySide side, String title,
+            String selectedNodeId, boolean domestic) {
+        String key = side.name() + "-" + title;
+        boolean expanded = expandedKeys.contains(key);
+        NodeProfile current = proxy.nodeById(selectedNodeId);
+        viaRow(title, current != null ? current.getName() : "未选",
+                expanded ? "▾" : "▸", v -> {
+                    if (expanded) expandedKeys.remove(key);
+                    else expandedKeys.add(key);
+                    showProxyPage();
+                });
+        if (!expanded) return;
+        for (NodeProfile node : proxy.getState().getNodes()) {
+            TextView row = label((node.getId().equals(selectedNodeId) ? "✓ " : "　")
+                    + node.getName(), 15, fgColor());
+            row.setPadding(dp(32), dp(10), dp(16), dp(10));
+            row.setOnClickListener(v -> {
+                boolean wasChain = proxy.chainEnabled(side);
+                proxy.setAutoNode(side, domestic, node.getId());
+                if (wasChain && !proxy.chainEnabled(side)) {
+                    toast("链式代理已自动关闭：国内/国外组合不兼容");
+                }
+                applyCoreThen(null);
+                showProxyPage();
+            });
+            listContent.addView(row);
+            listContent.addView(divider());
+        }
+    }
+
+    private void addNodeRow(ProxySide side, NodeProfile node, String selectedId,
+            String domesticId, String foreignId, String sourceName) {
+        String marks = "";
+        if (node.getId().equals(domesticId)) marks += " 国内";
+        if (node.getId().equals(foreignId)) marks += " 国外";
+        String subtitle = node.getProtocol().getLabel()
+                + (sourceName != null ? " · " + sourceName : "") + marks;
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(16), dp(12), dp(16), dp(12));
+        TextView check = new TextView(this);
+        check.setText(node.getId().equals(selectedId) ? "✓ " : "　");
+        themeText(check, V023Logic.ROLE_ACCENT);
+        check.setTextSize(16);
+        row.addView(check);
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView name = new TextView(this);
+        name.setText(node.getName());
+        name.setTextSize(16);
+        themeText(name, V023Logic.ROLE_FG);
+        name.setMaxLines(1);
+        texts.addView(name);
+        TextView sub = new TextView(this);
+        sub.setText(subtitle);
+        sub.setTextSize(12);
+        themeText(sub, V023Logic.ROLE_MUTED);
+        texts.addView(sub);
+        row.addView(texts, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView edit = new TextView(this);
+        edit.setText("›");
+        edit.setTextSize(20);
+        themeText(edit, V023Logic.ROLE_MUTED);
+        edit.setPadding(dp(12), dp(4), dp(2), dp(4));
+        edit.setOnClickListener(v -> showNodeEditPage(node));
+        row.addView(edit);
+        row.setOnClickListener(v -> {
+            proxy.select(side, node.getId());
+            applyCoreThen(null);
+            showProxyPage();
+        });
+        row.setOnLongClickListener(v -> {
+            dialogBuilder()
+                    .setTitle(node.getName())
+                    .setItems(new String[]{"查看/编辑节点", "设为国内节点",
+                            "设为国外节点", "复制分享链接", "删除节点"},
+                            (d, which) -> {
+                        if (which == 0) { showNodeEditPage(node); return; }
+                        boolean wasChain = proxy.chainEnabled(side);
+                        if (which == 1) proxy.setAutoNode(side, true, node.getId());
+                        if (which == 2) proxy.setAutoNode(side, false, node.getId());
+                        if (wasChain && !proxy.chainEnabled(side)) {
+                            toast("链式代理已自动关闭：国内/国外组合不兼容");
+                        }
+                        if (which == 3) copyToClipboard(node.getRawLink());
+                        if (which == 4) proxy.deleteNode(node.getId());
+                        applyCoreThen(null);
+                        showProxyPage();
+                    })
+                    .show();
+            return true;
+        });
+        listContent.addView(row);
+        listContent.addView(divider());
+    }
+
+    /** 节点详情：表单查看/修改/保存，底部分享链接改动按新链接重新解析。 */
+    private void showNodeEditPage(NodeProfile node) {
+        openListPage("node-edit", "节点详情");
+        viaRow("协议", node.getProtocol().getLabel()
+                + (node.getSubscriptionId() != null ? " · 订阅节点" : ""),
+                null, null);
+        Map<String, EditText> inputs = new LinkedHashMap<>();
+        for (NodeEditLogic.Field field : NodeEditLogic.INSTANCE.fields(node)) {
+            listContent.addView(label(field.getLabel(), 13, mutedColor()));
+            EditText input = new EditText(this);
+            themeInput(input);
+            input.setText(field.getValue());
+            input.setTextSize(15);
+            input.setSingleLine(true);
+            input.setPadding(dp(16), dp(8), dp(16), dp(8));
+            if ("port".equals(field.getKey())) {
+                input.setInputType(InputType.TYPE_CLASS_NUMBER);
+            }
+            listContent.addView(input);
+            listContent.addView(divider());
+            inputs.put(field.getKey(), input);
+        }
+        listContent.addView(label("分享链接", 13, mutedColor()));
+        EditText linkInput = new EditText(this);
+        themeInput(linkInput);
+        linkInput.setText(node.getRawLink());
+        linkInput.setTextSize(13);
+        linkInput.setMinLines(2);
+        linkInput.setPadding(dp(16), dp(8), dp(16), dp(8));
+        listContent.addView(linkInput);
+        listContent.addView(textButton("复制分享链接",
+                v -> copyToClipboard(linkInput.getText().toString())));
+        listFooter.addView(divider());
+        Button save = textButton("保存", v -> {
+            try {
+                String link = linkInput.getText().toString().trim();
+                NodeProfile updated;
+                if (!link.isEmpty() && !link.equals(node.getRawLink())) {
+                    updated = NodeEditLogic.INSTANCE.applyLink(node, link);
+                    String name = inputs.get("name").getText().toString().trim();
+                    if (!name.isEmpty()) {
+                        updated = new NodeProfile(updated.getId(), name,
+                                updated.getProtocol(), updated.getServer(),
+                                updated.getPort(), updated.getRawLink(),
+                                updated.getOutboundJson(),
+                                updated.getSubscriptionId());
+                    }
+                } else {
+                    Map<String, String> values = new HashMap<>();
+                    for (Map.Entry<String, EditText> e : inputs.entrySet()) {
+                        values.put(e.getKey(), e.getValue().getText().toString());
+                    }
+                    updated = NodeEditLogic.INSTANCE.apply(node, values);
+                }
+                proxy.updateNode(updated);
+                // 保存后自动重建内核，当前使用中的节点立即生效
+                applyCoreThen(() -> showProxyPage(), true);
+                toast("已保存");
+            } catch (Exception e) {
+                toast("保存失败：" + e.getMessage());
+            }
+        });
+        save.setTextSize(17);
+        listFooter.addView(save);
+    }
+
+    private void buildSubscriptionTab() {
+        List<NodeStore.Subscription> subs = proxy.getState().getSubscriptions();
+        SimpleDateFormat fmt = new SimpleDateFormat("MM-dd HH:mm", Locale.ROOT);
+        if (subs.isEmpty()) {
+            listContent.addView(label("还没有订阅", 14, mutedColor()));
+        }
+        for (NodeStore.Subscription sub : subs) {
+            int count = 0;
+            for (NodeProfile n : proxy.getState().getNodes()) {
+                if (sub.getId().equals(n.getSubscriptionId())) count++;
+            }
+            String subtitle = count + " 个节点"
+                    + (sub.getUpdatedAt() > 0
+                            ? " · 更新于 " + fmt.format(new Date(sub.getUpdatedAt()))
+                            : " · 未更新");
+            viaRow(sub.getName().isEmpty() ? "订阅" : sub.getName(), subtitle,
+                    null, v -> dialogBuilder()
+                            .setTitle(sub.getName().isEmpty() ? "订阅" : sub.getName())
+                            .setItems(new String[]{"立即更新", "删除订阅"},
+                                    (d, which) -> {
+                                        if (which == 0) updateSubscriptionUi(sub);
+                                        if (which == 1) {
+                                            proxy.removeSubscription(sub.getId());
+                                            applyCoreThen(null);
+                                            showProxyPage();
+                                        }
+                                    })
+                            .show());
+        }
+        listContent.addView(grayBar());
+        listContent.addView(textButton("添加订阅", v -> addSubscriptionDialog()));
+    }
+
+    private void addSubscriptionDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        EditText nameInput = new EditText(this);
+        themeInput(nameInput);
+        nameInput.setHint("名称（可空）");
+        box.addView(nameInput);
+        EditText urlInput = new EditText(this);
+        themeInput(urlInput);
+        urlInput.setHint("订阅链接 https://…");
+        box.addView(urlInput);
+        dialogBuilder()
+                .setTitle("添加订阅")
+                .setView(box)
+                .setPositiveButton("添加并更新", (d, w) -> {
+                    String url = urlInput.getText().toString().trim();
+                    if (!url.startsWith("http")) {
+                        toast("订阅链接格式不正确");
+                        return;
+                    }
+                    String id = proxy.addSubscription(url,
+                            nameInput.getText().toString().trim());
+                    showProxyPage();
+                    proxy.updateSubscription(id, error -> {
+                        handler.post(() -> {
+                            if (error != null) {
+                                log("[sub] 更新失败：" + error);
+                                toast("订阅更新失败");
+                            } else {
+                                applyCoreThen(null);
+                            }
+                            if ("proxy".equals(currentListKind)) showProxyPage();
+                        });
+                        return kotlin.Unit.INSTANCE;
+                    });
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void updateSubscriptionUi(NodeStore.Subscription sub) {
+        toast("更新中…");
+        proxy.updateSubscription(sub.getId(), error -> {
+            handler.post(() -> {
+                if (error != null) {
+                    log("[sub] 更新失败：" + error);
+                    toast("订阅更新失败");
+                } else {
+                    toast("订阅已更新");
+                    applyCoreThen(null);
+                }
+                if ("proxy".equals(currentListKind)) showProxyPage();
+            });
+            return kotlin.Unit.INSTANCE;
+        });
+    }
+
+    private void maybeAutoUpdateSubscriptions() {
+        if (!proxy.getState().getSubscriptionEnabled()) return;
+        long now = System.currentTimeMillis();
+        for (NodeStore.Subscription sub : proxy.getState().getSubscriptions()) {
+            if (now - sub.getUpdatedAt() > 24L * 3600 * 1000) {
+                proxy.updateSubscription(sub.getId(), error -> {
+                    if (error == null) {
+                        handler.post(() -> applyCoreThen(null));
+                    } else {
+                        log("[sub] 自动更新失败：" + error);
+                    }
+                    return kotlin.Unit.INSTANCE;
+                });
+            }
+        }
+    }
+
+    private void importNodeDialog() {
+        EditText input = new EditText(this);
+        themeInput(input);
+        input.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        input.setMinLines(4);
+        dialogBuilder()
+                .setTitle("导入节点")
+                .setView(input)
+                .setPositiveButton("导入", (d, w) -> {
+                    String result = proxy.importText(
+                            input.getText().toString());
+                    toast(result);
+                    if (result.startsWith("已导入")) {
+                        setLocalNodesExpanded(true);
+                    }
+                    applyCoreThen(null);
+                    showProxyPage();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void importFromClipboard() {
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        CharSequence text = cm.hasPrimaryClip()
+                ? cm.getPrimaryClip().getItemAt(0).coerceToText(this) : null;
+        if (text == null || text.toString().trim().isEmpty()) {
+            toast("剪贴板是空的");
+        } else {
+            String result = proxy.importText(text.toString());
+            toast(result);
+            if (result.startsWith("已导入")) setLocalNodesExpanded(true);
+            applyCoreThen(null);
+            showProxyPage();
+        }
+    }
+
+    // ------------------------------------------------------------ 设置页
+
+    private void showSettingsPage() {
+        openListPage("settings", "设置");
+        viaSection("浏览");
+        viaRow("书签", null, bookmarks.size() + "", v -> showBookmarksPage());
+        viaRow("历史记录", null, null, v -> showHistoryPage());
+        viaRow("下载列表", null, downloads.size() + "", v -> showDownloadsPage());
+        viaRow("无痕标签", null, null, v -> newTab(HOME, true, true));
+        viaRow("浏览器标识",
+                UserAgentPreset.Companion.fromName(settings.getUserAgentPreset()).getLabel(),
+                null, v -> showUaPresetDialog());
+        viaSwitchRow("深色模式", dark() ? "已开启" : "已关闭",
+                dark(), (b, checked) -> {
+                    settings = copySettings(null, null, null, null, null,
+                            null, null, null, null, null, checked);
+                    saveBrowserData();
+                    applyTheme();
+                    refreshHome();
+                    showSettingsPage();
+                });
+        viaSwitchRow("下拉刷新",
+                settings.getPullRefreshEnabled()
+                        ? "已开启，聊天页内部滚动不触发"
+                        : "已关闭",
+                settings.getPullRefreshEnabled(), (b, checked) -> {
+                    settings = copySettingsPullRefresh(checked);
+                    saveBrowserData();
+                    if (!checked && pullRefreshHint != null) {
+                        pullRefreshHint.setVisibility(View.GONE);
+                    }
+                    showSettingsPage();
+                });
+        viaRow("文字大小", "全局比例，未单独设置的网站用这个",
+                V025Logic.INSTANCE.textZoomLabel(settings.getTextZoom()),
+                v -> showTextZoomDialog(null));
+        Tab zoomTab = currentTab();
+        if (zoomTab != null && !zoomTab.home
+                && !V028Logic.INSTANCE.hostKey(zoomTab.url).isEmpty()) {
+            String zoomHost = V028Logic.INSTANCE.hostKey(zoomTab.url);
+            boolean siteSet = V028Logic.INSTANCE.hasSiteTextZoom(
+                    settings.getSiteTextZoom(), zoomTab.url);
+            viaRow("本站文字大小",
+                    zoomHost + (siteSet ? " · 已单独记住" : " · 跟随全局"),
+                    V025Logic.INSTANCE.textZoomLabel(effectiveTextZoom()),
+                    v -> showTextZoomDialog(zoomHost));
+        }
+        viaSection("隐私");
+        viaSwitchRow("广告/跟踪拦截",
+                "规则 " + adDomains.size() + " 条",
+                settings.getAdBlockEnabled(), (b, checked) -> {
+                    settings = copySettings(checked, null, null, null, null,
+                            null, null, null, null, null, null);
+                    saveBrowserData();
+                    pushAdblockConfig();
+                    for (Tab t : tabs) {
+                        if (t.session != null) {
+                            t.session.getSettings()
+                                    .setUseTrackingProtection(checked);
+                        }
+                    }
+                });
+        viaRow("更新广告规则", null, null, v -> updateAdRules());
+        Tab tab = currentTab();
+        if (tab != null && !tab.home && tab.url.startsWith("http")) {
+            String host = hostOf(tab.url);
+            boolean allowed = settings.getAdAllowlist().contains(host);
+            viaRow(allowed ? "恢复拦截本站广告" : "放行本站广告", host, null,
+                    v -> {
+                        List<String> next = new ArrayList<>(
+                                settings.getAdAllowlist());
+                        if (allowed) next.remove(host);
+                        else next.add(host);
+                        settings = copySettings(null, null, next, null, null,
+                                null, null, null, null, null, null);
+                        saveBrowserData();
+                        pushAdblockConfig();
+                        showSettingsPage();
+                    });
+        }
+        for (String domain : new ArrayList<>(settings.getAdAllowlist())) {
+            viaRow(domain, "已放行广告拦截，点按取消", null, v -> {
+                List<String> next = new ArrayList<>(settings.getAdAllowlist());
+                next.remove(domain);
+                settings = copySettings(null, null, next, null, null,
+                        null, null, null, null, null, null);
+                saveBrowserData();
+                pushAdblockConfig();
+                showSettingsPage();
+            });
+        }
+        viaRow("清除浏览数据", "历史 / Cookie / 缓存", null,
+                v -> confirmClearData());
+        viaSection("翻译");
+        viaRow("允许翻译的网站", settings.getAutoTranslateDomains().size() + " 个",
+                null, v -> showAutoTranslatePage());
+        for (String domain : new ArrayList<>(
+                settings.getTranslateFabHiddenDomains())) {
+            viaRow(domain, "翻译按键已隐藏，点按恢复", null, v -> {
+                List<String> next = new ArrayList<>(
+                        settings.getTranslateFabHiddenDomains());
+                next.remove(domain);
+                settings = copySettings(null, null, null, null, null, next,
+                        null, null, null, null, null);
+                saveBrowserData();
+                updateFabs();
+                showSettingsPage();
+            });
+        }
+        viaSection("关于");
+        viaRow("zz", "火狐引擎 · v" + VERSION, null, null);
+        viaRow("日志", null, null, v -> {
+            refreshLog();
+            showPage(logPage);
+        });
+    }
+
+    /**
+     * 文字大小百分比单选：siteHost 为 null 改全局比例，
+     * 否则只改该站并记住（v0.2.8，重启恢复，未设置的站跟随全局）。
+     */
+    private void showTextZoomDialog(String siteHost) {
+        java.util.List<Integer> options =
+                V025Logic.INSTANCE.getTEXT_ZOOM_OPTIONS();
+        boolean site = siteHost != null && !siteHost.isEmpty();
+        int current = site
+                ? V028Logic.INSTANCE.effectiveTextZoom(settings.getTextZoom(),
+                        settings.getSiteTextZoom(), siteHost)
+                : V025Logic.INSTANCE.normalizeTextZoom(settings.getTextZoom());
+        int extra = site ? 1 : 0;
+        String[] items = new String[options.size() + extra];
+        int checked = 0;
+        for (int i = 0; i < options.size(); i++) {
+            items[i] = V025Logic.INSTANCE.textZoomLabel(options.get(i));
+            if (options.get(i) == current) checked = i;
+        }
+        if (site) {
+            items[options.size()] = "跟随全局（"
+                    + V025Logic.INSTANCE.textZoomLabel(settings.getTextZoom())
+                    + "）";
+            if (!V028Logic.INSTANCE.hasSiteTextZoom(
+                    settings.getSiteTextZoom(), siteHost)) {
+                checked = options.size();
+            }
+        }
+        dialogBuilder()
+                .setTitle(site ? "本站文字大小 · " + siteHost : "文字大小（全局）")
+                .setSingleChoiceItems(items, checked, (dlg, which) -> {
+                    if (site && which == options.size()) {
+                        settings = copySettingsSiteTextZoom(siteHost, null);
+                    } else if (site) {
+                        settings = copySettingsSiteTextZoom(
+                                siteHost, options.get(which));
+                    } else {
+                        settings = copySettingsTextZoom(options.get(which));
+                    }
+                    saveBrowserData();
+                    applyTextZoom();
+                    dlg.dismiss();
+                    showSettingsPage();
+                })
+                .show();
+    }
+
+    /** 下拉刷新开关（v0.2.10，持久化记住，默认开）。 */
+    private BrowserSettings copySettingsPullRefresh(boolean enabled) {
+        return new BrowserSettings(
+                settings.getSearchEngine(), settings.getDarkTheme(),
+                settings.getUserAgentPreset(), settings.getTextZoom(),
+                settings.getAdBlockEnabled(), settings.getAdBlockCount(),
+                settings.getAdAllowlist(),
+                settings.getSubscriptionAutoUpdateHours(),
+                settings.getLinkdingUrl(), settings.getLinkdingTokenCipher(),
+                settings.getAutoTranslateDomains(),
+                settings.getTranslateFabHiddenDomains(),
+                settings.getTranslateFabRight(),
+                settings.getTranslateFabXFraction(),
+                settings.getTranslateFabYFraction(),
+                settings.getVpnFabRight(),
+                settings.getVpnFabXFraction(), settings.getVpnFabYFraction(),
+                settings.getLocalNodesExpanded(), settings.getSiteTextZoom(),
+                enabled);
+    }
+
+    private BrowserSettings copySettingsTextZoom(int percent) {
+        return copySettingsZoom(
+                V025Logic.INSTANCE.normalizeTextZoom(percent),
+                settings.getSiteTextZoom());
+    }
+
+    private BrowserSettings copySettingsSiteTextZoom(String host,
+            Integer percent) {
+        return copySettingsZoom(settings.getTextZoom(),
+                V028Logic.INSTANCE.withSiteTextZoom(
+                        settings.getSiteTextZoom(), host, percent));
+    }
+
+    private BrowserSettings copySettingsZoom(int globalPercent,
+            java.util.Map<String, Integer> siteTextZoom) {
+        return new BrowserSettings(
+                settings.getSearchEngine(), settings.getDarkTheme(),
+                settings.getUserAgentPreset(), globalPercent,
+                settings.getAdBlockEnabled(), settings.getAdBlockCount(),
+                settings.getAdAllowlist(),
+                settings.getSubscriptionAutoUpdateHours(),
+                settings.getLinkdingUrl(), settings.getLinkdingTokenCipher(),
+                settings.getAutoTranslateDomains(),
+                settings.getTranslateFabHiddenDomains(),
+                settings.getTranslateFabRight(),
+                settings.getTranslateFabXFraction(),
+                settings.getTranslateFabYFraction(),
+                settings.getVpnFabRight(),
+                settings.getVpnFabXFraction(), settings.getVpnFabYFraction(),
+                settings.getLocalNodesExpanded(), siteTextZoom,
+                settings.getPullRefreshEnabled());
+    }
+
+    /** 当前标签实际文字比例（本站记录优先，否则全局）。 */
+    private int effectiveTextZoom() {
+        Tab tab = currentTab();
+        String url = tab != null && !tab.home ? tab.url : null;
+        return V028Logic.INSTANCE.effectiveTextZoom(settings.getTextZoom(),
+                settings.getSiteTextZoom(), url);
+    }
+
+    /** 文字缩放即时生效：按当前站比例设 Gecko fontSizeFactor。 */
+    private void applyTextZoom() {
+        if (runtime == null) return;
+        try {
+            runtime.getSettings().setAutomaticFontSizeAdjustment(false);
+            runtime.getSettings().setFontSizeFactor(
+                    V025Logic.INSTANCE.fontSizeFactor(effectiveTextZoom()));
+        } catch (Throwable e) {
+            log("[theme] 文字缩放失败：" + e.getMessage());
+        }
+    }
+
+    private void showAutoTranslatePage() {
+        openListPage("auto-translate", "允许翻译的网站");
+        if (settings.getAutoTranslateDomains().isEmpty()) {
+            listContent.addView(label("还没有，翻译时在悬浮键长按菜单里添加", 14, mutedColor()));
+        }
+        for (String domain : new ArrayList<>(settings.getAutoTranslateDomains())) {
+            viaRow(domain, "打开自动翻译，点按取消", null, v -> {
+                List<String> next = AutoTranslateLogic.INSTANCE.remove(
+                        settings.getAutoTranslateDomains(), domain);
+                settings = copySettings(null, null, null, null, next, null,
+                        null, null, null, null, null);
+                saveBrowserData();
+                showAutoTranslatePage();
+            });
+        }
+    }
+
+    private void showUaPresetDialog() {
+        UserAgentPreset[] presets = UserAgentPreset.values();
+        String[] items = new String[presets.length];
+        for (int i = 0; i < presets.length; i++) {
+            items[i] = (presets[i].name().equals(settings.getUserAgentPreset())
+                    ? "✓ " : "") + presets[i].getLabel();
+        }
+        dialogBuilder()
+                .setTitle("浏览器标识")
+                .setItems(items, (d, which) -> {
+                    settings = copySettings(null, null, null, presets[which].name(),
+                            null, null, null, null, null, null, null);
+                    saveBrowserData();
+                    for (Tab t : tabs) {
+                        if (t.session != null) {
+                            t.session.getSettings().setUserAgentOverride(
+                                    presets[which].getFixedUa());
+                        }
+                    }
+                    Tab current = currentTab();
+                    if (current != null && !current.home
+                            && current.session != null) {
+                        current.session.reload();
+                    }
+                    showSettingsPage();
+                })
+                .show();
+    }
+
+    private void confirmClearData() {
+        dialogBuilder()
+                .setTitle("清除浏览数据")
+                .setMessage("清除历史、Cookie 和缓存？本站文字大小记录也会清除。")
+                .setPositiveButton("清除", (d, w) -> {
+                    history.clear();
+                    settings = copySettingsZoom(settings.getTextZoom(),
+                            new java.util.HashMap<>());
+                    saveBrowserData();
+                    applyTextZoom();
+                    if (runtime != null) {
+                        // GeckoResult 兜底：清除失败只记日志不崩
+                        runtime.getStorageController().clearData(
+                                        StorageController.ClearFlags.ALL)
+                                .exceptionally(e -> {
+                                    log("[data] 清除浏览数据失败: " + e);
+                                    return null;
+                                });
+                    }
+                    toast("已清除");
+                    showSettingsPage();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void updateAdRules() {
+        toast("更新中…");
+        new Thread(() -> {
+            try {
+                String text = ProxyHttp.INSTANCE.getText(
+                        "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
+                        proxy.appRoute(), "Mozilla/5.0", 8 * 1024 * 1024);
+                Set<String> parsed = AdBlock.INSTANCE.parseRuleText(text);
+                if (parsed.isEmpty()) throw new IllegalStateException("规则为空");
+                Files.write(new File(getFilesDir(), "ad-rules.txt").toPath(),
+                        text.getBytes(StandardCharsets.UTF_8));
+                handler.post(() -> {
+                    loadAdDomains();
+                    pushAdblockConfig();
+                    toast("广告规则已更新：" + adDomains.size() + " 条");
+                    if ("settings".equals(currentListKind)) showSettingsPage();
+                });
+            } catch (Throwable e) {
+                log("[adblock] 规则更新失败：" + e.getMessage());
+                handler.post(() -> toast("规则更新失败"));
+            }
+        }, "ad-rules").start();
+    }
+
+    // ------------------------------------------------------------ 页面菜单/长按
+
+    private void showPageMenu() {
+        Tab tab = currentTab();
+        List<String> items = new ArrayList<>(Arrays.asList(
+                "刷新", "查找页内", "翻译整页", "分享", "复制链接",
+                "添加到主页", "显示二维码", "扫码", "书签", "历史记录",
+                "下载列表", "代理", "日志", "设置"));
+        dialogBuilder()
+                .setItems(items.toArray(new String[0]), (d, which) -> {
+                    switch (items.get(which)) {
+                        case "刷新":
+                            if (tab != null && tab.session != null && !tab.home) {
+                                tab.session.reload();
+                            }
+                            break;
+                        case "查找页内":
+                            findBar.setVisibility(View.VISIBLE);
+                            findInput.requestFocus();
+                            break;
+                        case "翻译整页":
+                            toggleTranslate();
+                            break;
+                        case "分享":
+                            if (tab != null) shareText(tab.url);
+                            break;
+                        case "复制链接":
+                            if (tab != null) copyToClipboard(tab.url);
+                            break;
+                        case "添加到主页":
+                            addCurrentToHome();
+                            break;
+                        case "显示二维码":
+                            if (tab != null) showQrDialog(tab.url);
+                            break;
+                        case "扫码":
+                            startQrScan();
+                            break;
+                        case "书签":
+                            showBookmarksPage();
+                            break;
+                        case "历史记录":
+                            showHistoryPage();
+                            break;
+                        case "下载列表":
+                            showDownloadsPage();
+                            break;
+                        case "代理":
+                            showProxyPage();
+                            break;
+                        case "日志":
+                            refreshLog();
+                            showPage(logPage);
+                            break;
+                        case "设置":
+                            showSettingsPage();
+                            break;
+                    }
+                })
+                .show();
+    }
+
+    /** 网页添加到主页（v0.2.4）：当前网站加为主页快捷方式，带 favicon。 */
+    private void addCurrentToHome() {
+        Tab tab = currentTab();
+        if (tab == null || !V024Logic.INSTANCE.canAddToHome(
+                tab.url, tab.incognito, tab.home)) {
+            toast(tab != null && tab.incognito
+                    ? "无痕标签不能添加到主页" : "当前页面不能添加到主页");
+            return;
+        }
+        List<String> existing = new ArrayList<>();
+        for (HomeShortcut sc : shortcuts) existing.add(sc.getUrl());
+        if (V024Logic.INSTANCE.isDuplicateShortcut(existing, tab.url)) {
+            toast("已在主页");
+            return;
+        }
+        HomeShortcut sc = new HomeShortcut(
+                "shortcut-" + UUID.randomUUID(),
+                V024Logic.INSTANCE.shortcutTitle(tab.title, tab.url),
+                tab.url);
+        shortcuts = new ArrayList<>(BrowserDataLogic.INSTANCE
+                .upsertShortcut(shortcuts, sc));
+        saveBrowserData();
+        // favicon 由主页 shortcutCell 渲染时经内核抓取并缓存
+        refreshHome();
+        toast("已添加到主页");
+    }
+
+    private void shareText(String text) {
+        Intent intent = new Intent(Intent.ACTION_SEND);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_TEXT, text);
+        startActivity(Intent.createChooser(intent, "分享"));
+    }
+
+    private void copyToClipboard(String text) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        cm.setPrimaryClip(ClipData.newPlainText("text", text));
+        toast("已复制");
+    }
+
+    private void showQrDialog(String text) {
+        QrEncoder.QrMatrix matrix = QrEncoder.INSTANCE.encode(text);
+        if (matrix == null) {
+            toast("内容太长，生成不了二维码");
+            return;
+        }
+        int size = matrix.getSize();
+        int scale = Math.max(4, 720 / (size + 8));
+        Bitmap bitmap = Bitmap.createBitmap((size + 8) * scale,
+                (size + 8) * scale, Bitmap.Config.ARGB_8888);
+        bitmap.eraseColor(Color.WHITE);
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++) {
+                if (matrix.dark(x, y)) {
+                    for (int dy = 0; dy < scale; dy++) {
+                        for (int dx = 0; dx < scale; dx++) {
+                            bitmap.setPixel((x + 4) * scale + dx,
+                                    (y + 4) * scale + dy, fgColor());
+                        }
+                    }
+                }
+            }
+        }
+        ImageView image = new ImageView(this);
+        image.setImageBitmap(bitmap);
+        image.setPadding(dp(24), dp(16), dp(24), dp(8));
+        dialogBuilder()
+                .setTitle(hostOf(text))
+                .setView(image)
+                .setPositiveButton("好", null)
+                .show();
+    }
+
+    private void showContextMenu(Tab tab,
+            GeckoSession.ContentDelegate.ContextElement element) {
+        String link = element.linkUri;
+        String src = element.srcUri;
+        List<String> items = new ArrayList<>();
+        if (link != null) {
+            items.add("新标签打开");
+            items.add("无痕标签打开");
+            items.add("复制链接");
+            items.add("分享链接");
+            items.add("显示二维码");
+            items.add("下载链接");
+        }
+        if (src != null && element.type
+                == GeckoSession.ContentDelegate.ContextElement.TYPE_IMAGE) {
+            items.add("保存图片");
+            items.add("复制图片地址");
+        }
+        if (items.isEmpty()) return;
+        dialogBuilder()
+                .setTitle(element.linkText != null ? element.linkText
+                        : hostOf(link != null ? link : src))
+                .setItems(items.toArray(new String[0]), (d, which) -> {
+                    switch (items.get(which)) {
+                        case "新标签打开":
+                            openUrlNewTab(link, false);
+                            break;
+                        case "无痕标签打开":
+                            openUrlNewTab(link, true);
+                            break;
+                        case "复制链接":
+                            copyToClipboard(link);
+                            break;
+                        case "分享链接":
+                            shareText(link);
+                            break;
+                        case "显示二维码":
+                            showQrDialog(link);
+                            break;
+                        case "下载链接":
+                            startDownload(link, null, tab.url);
+                            break;
+                        case "保存图片":
+                            startDownload(src, "image/*", tab.url);
+                            break;
+                        case "复制图片地址":
+                            copyToClipboard(src);
+                            break;
+                    }
+                })
+                .show();
+    }
+
+    // ------------------------------------------------------------ 下载
+
+    private void handleExternalResponse(Tab tab, WebResponse response) {
+        String url = response.uri;
+        String disposition = response.headers != null
+                ? response.headers.get("content-disposition") : null;
+        String contentType = response.headers != null
+                ? response.headers.get("content-type") : null;
+        String fileName = DownloadLogic.INSTANCE.guessFileName(
+                url, disposition, contentType);
+        String id = UUID.randomUUID().toString();
+        long total = -1;
+        if (response.headers != null) {
+            String len = response.headers.get("content-length");
+            if (len != null) {
+                try {
+                    total = Long.parseLong(len.trim());
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        DownloadRecord record = new DownloadRecord(id, fileName, url, total, 0,
+                "RUNNING", System.currentTimeMillis(), null, contentType, null, 0);
+        upsertDownload(record);
+        toast("开始下载 " + fileName);
+        if (response.body != null) externalDownloadStreams.put(id, response.body);
+        // body 是 Gecko 已走代理拉到的流，直接落盘（不二次请求丢 Cookie）
+        new Thread(() -> {
+            SpeedTrackerWrap tracker = new SpeedTrackerWrap();
+            try {
+                String uri = saveStreamToDownloads(id, response.body, fileName,
+                        contentType, (downloaded) -> {
+                            long speed = tracker.update(downloaded);
+                            upsertDownload(copyDownload(record, "RUNNING",
+                                    downloaded, null, null, speed));
+                            DownloadNotifier.INSTANCE.progress(this, id,
+                                    fileName, downloaded, record.getTotalBytes(),
+                                    speed);
+                        });
+                upsertDownload(new DownloadRecord(id, fileName, url,
+                        record.getTotalBytes(), tracker.downloaded, "DONE",
+                        record.getCreatedAt(), uri, contentType, null, 0));
+                DownloadNotifier.INSTANCE.finished(this, id, fileName, true);
+                handler.post(() -> toast("下载完成 " + fileName));
+            } catch (Throwable e) {
+                boolean cancelled = cancelledDownloadIds.contains(id)
+                        || V022Logic.INSTANCE.isCancelledError(e.getMessage());
+                log("[download] " + (cancelled ? "已取消 " : "失败 ")
+                        + hostOf(url) + "：" + e.getMessage());
+                upsertDownload(copyDownload(record, "FAILED", tracker.downloaded,
+                        null, cancelled ? "已取消" : e.getMessage(), 0));
+                if (!cancelled) {
+                    DownloadNotifier.INSTANCE.finished(this, id, fileName, false);
+                }
+            } finally {
+                externalDownloadStreams.remove(id);
+            }
+        }, "download-external").start();
+    }
+
+    private static class SpeedTrackerWrap {
+        final DownloadSpeedTracker tracker = new DownloadSpeedTracker(3000);
+        long downloaded;
+        long lastReport;
+
+        long update(long bytes) {
+            downloaded = bytes;
+            return tracker.update(System.currentTimeMillis(), bytes);
+        }
+    }
+
+    private interface ProgressSink {
+        void onProgress(long downloaded);
+    }
+
+    private String saveStreamToDownloads(String id, InputStream input, String fileName,
+            String mime, ProgressSink sink) throws Exception {
+        Uri collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+        if (mime != null) values.put(MediaStore.Downloads.MIME_TYPE, mime);
+        values.put(MediaStore.Downloads.IS_PENDING, 1);
+        Uri uri = getContentResolver().insert(collection, values);
+        if (uri == null) throw new IllegalStateException("无法创建下载文件");
+        long downloaded = 0;
+        long lastReport = 0;
+        try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = input.read(buffer)) >= 0) {
+                if (cancelledDownloadIds.contains(id)) {
+                    throw new IllegalStateException("下载已取消");
+                }
+                out.write(buffer, 0, read);
+                downloaded += read;
+                long now = System.currentTimeMillis();
+                if (now - lastReport >= 300) {
+                    lastReport = now;
+                    sink.onProgress(downloaded);
+                }
+            }
+        } catch (Exception e) {
+            getContentResolver().delete(uri, null, null);
+            throw e;
+        }
+        ContentValues done = new ContentValues();
+        done.put(MediaStore.Downloads.IS_PENDING, 0);
+        getContentResolver().update(uri, done, null, null);
+        sink.onProgress(downloaded);
+        return uri.toString();
+    }
+
+    /** 长按下载：经 ProxyHttp 走内核（fail-closed），同 z。 */
+    private void startDownload(String url, String mime, String referer) {
+        String id = UUID.randomUUID().toString();
+        String fileName = DownloadLogic.INSTANCE.guessFileName(url, null, mime);
+        DownloadRecord record = new DownloadRecord(id, fileName, url, -1, 0,
+                "RUNNING", System.currentTimeMillis(), null, mime, null, 0);
+        upsertDownload(record);
+        toast("开始下载 " + fileName);
+        new Thread(() -> {
+            SpeedTrackerWrap tracker = new SpeedTrackerWrap();
+            try {
+                DownloadManager.Result result = DownloadManager.INSTANCE.download(
+                        this, id, url, proxy.appRoute(),
+                        UserAgentPreset.Companion.fromName(settings.getUserAgentPreset())
+                                .getFixedUa(),
+                        null, referer, mime,
+                        (downloaded, total, name) -> {
+                            long speed = tracker.update(downloaded);
+                            upsertDownload(new DownloadRecord(id, name, url,
+                                    total, downloaded, "RUNNING",
+                                    record.getCreatedAt(), null, mime, null,
+                                    speed));
+                            DownloadNotifier.INSTANCE.progress(this, id, name,
+                                    downloaded, total, speed);
+                            return kotlin.Unit.INSTANCE;
+                        });
+                upsertDownload(new DownloadRecord(id, result.getFileName(), url,
+                        result.getTotalBytes(), result.getTotalBytes(), "DONE",
+                        record.getCreatedAt(), result.getLocalUri(),
+                        result.getMimeType(), null, 0));
+                DownloadNotifier.INSTANCE.finished(this, id,
+                        result.getFileName(), true);
+                handler.post(() -> toast("下载完成 " + result.getFileName()));
+            } catch (Throwable e) {
+                boolean cancelled = cancelledDownloadIds.contains(id)
+                        || V022Logic.INSTANCE.isCancelledError(e.getMessage());
+                log("[download] " + (cancelled ? "已取消 " : "失败 ")
+                        + hostOf(url) + "：" + e.getMessage());
+                upsertDownload(copyDownload(record, "FAILED", tracker.downloaded,
+                        null, cancelled ? "已取消" : e.getMessage(), 0));
+                if (!cancelled) {
+                    DownloadNotifier.INSTANCE.finished(this, id, fileName, false);
+                }
+            }
+        }, "download").start();
+    }
+
+    // ------------------------------------------------------------ 翻译
+
+    private void toggleTranslate() {
+        Tab tab = currentTab();
+        if (tab == null || tab.home) return;
+        if (tab.translated) {
+            if (bridge != null) bridge.restore(tab.url);
+            tab.translated = false;
+            updateFabs();
+            return;
+        }
+        if (tab.translating) return;
+        if (bridge == null || !bridgeReady) {
+            log("[translate] 扩展桥未就绪，已触发重试安装，稍后再点译");
+            if (bridge != null) bridge.retryInstall();
+            return;
+        }
+        log("[translate] 请求提取 " + hostOf(tab.url));
+        tab.translating = true;
+        pendingTranslate.put(tab.url, tab);
+        bridge.requestExtract(tab.url);
+        handler.postDelayed(() -> {
+            if (pendingTranslate.remove(tab.url) != null) {
+                tab.translating = false;
+                log("[translate] 提取超时 " + hostOf(tab.url));
+            }
+        }, 11000);
+    }
+
+    private void maybeAutoTranslate(Tab tab) {
+        if (tab.home || tab.translated || tab.translating) return;
+        if (!AutoTranslateLogic.INSTANCE.matches(
+                settings.getAutoTranslateDomains(), tab.url)) return;
+        handler.postDelayed(() -> {
+            if (tab == currentTab() && !tab.translated && !tab.translating) {
+                toggleTranslate();
+            }
+        }, 600);
+    }
+
+    private void showTranslateMenu() {
+        Tab tab = currentTab();
+        if (tab == null) return;
+        String host = hostOf(tab.url);
+        boolean auto = AutoTranslateLogic.INSTANCE.matches(
+                settings.getAutoTranslateDomains(), tab.url);
+        dialogBuilder()
+                .setTitle(host)
+                .setItems(new String[]{
+                        auto ? "取消一直翻译本站" : "一直翻译本站",
+                        "隐藏本站翻译按键",
+                }, (d, which) -> {
+                    if (which == 0) {
+                        List<String> next = auto
+                                ? AutoTranslateLogic.INSTANCE.remove(
+                                        settings.getAutoTranslateDomains(), host)
+                                : AutoTranslateLogic.INSTANCE.add(
+                                        settings.getAutoTranslateDomains(), host);
+                        settings = copySettings(null, null, null, null, next,
+                                null, null, null, null, null, null);
+                        saveBrowserData();
+                        if (!auto && !tab.translated) toggleTranslate();
+                    } else {
+                        List<String> next = new ArrayList<>(
+                                settings.getTranslateFabHiddenDomains());
+                        if (!next.contains(host)) next.add(host);
+                        settings = copySettings(null, null, null, null, null,
+                                next, null, null, null, null, null);
+                        saveBrowserData();
+                        updateFabs();
+                    }
+                })
+                .show();
+    }
+
+    private void onTranslateSegments(String tabKey, JSONArray items) {
+        log("[translate] 提取到 " + items.length() + " 段");
+        Tab tab = pendingTranslate.remove(tabKey);
+        if (tab == null) return;
+        List<String> texts = new ArrayList<>();
+        List<Integer> ids = new ArrayList<>();
+        List<Double> tops = new ArrayList<>();
+        try {
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject item = items.getJSONObject(i);
+                ids.add(item.optInt("id"));
+                texts.add(item.optString("text"));
+                tops.add(item.optDouble("top", 0));
+            }
+        } catch (Exception e) {
+            tab.translating = false;
+            log("[translate] 段落解析失败：" + e.getMessage());
+            return;
+        }
+        if (texts.isEmpty()) {
+            tab.translating = false;
+            return;
+        }
+        double viewport = contentFrame.getHeight();
+        List<Integer> order = TranslateLogic.INSTANCE.visibleFirstOrder(
+                tops, viewport);
+        new Thread(() -> {
+            try {
+                translateTexts(tab, ids, texts, order);
+            } catch (Throwable e) {
+                log("[translate] 失败 " + hostOf(tab.url) + "：" + e.getMessage());
+                handler.post(() -> {
+                    tab.translating = false;
+                    updateFabs();
+                });
+            }
+        }, "translate").start();
+    }
+
+    /**
+     * 整页翻译：缓存/去重/可见区优先/分批渐进填回/退避/通道冷却，
+     * 通道 clients5→gtx→MyMemory（同 z），请求走内核 fail-closed。
+     * 失败不弹窗，只记日志。
+     */
+    private void translateTexts(Tab tab, List<Integer> ids, List<String> texts,
+            List<Integer> order) {
+        String[] results = new String[texts.size()];
+        Map<String, List<Integer>> byText = new LinkedHashMap<>();
+        for (int idx : order) {
+            String text = texts.get(idx);
+            if (!TranslateLogic.INSTANCE.isTranslatable(text)) {
+                results[idx] = text;
+                continue;
+            }
+            String cached;
+            synchronized (translateCache) {
+                cached = translateCache.get(text);
+            }
+            if (cached != null) {
+                results[idx] = cached;
+            } else {
+                byText.computeIfAbsent(text, k -> new ArrayList<>()).add(idx);
+            }
+        }
+        List<String> unique = new ArrayList<>(byText.keySet());
+        List<String> reasons = new ArrayList<>();
+        int done = 0;
+        if (!unique.isEmpty()) {
+            List<List<Integer>> groups = TranslateLogic.INSTANCE.chunkIndices(
+                    unique, 1500, 40);
+            for (List<Integer> group : groups) {
+                List<String> groupTexts = new ArrayList<>();
+                for (int gi : group) groupTexts.add(unique.get(gi));
+                List<String> translated = translateGroup(groupTexts, reasons);
+                for (int i = 0; i < group.size(); i++) {
+                    String out = translated.get(i);
+                    if (out == null) continue;
+                    String original = groupTexts.get(i);
+                    synchronized (translateCache) {
+                        LinkedHashMap<String, String> next = new LinkedHashMap<>(
+                                TranslateLogic.INSTANCE.cachePut(
+                                        translateCache, original, out, 600));
+                        translateCache.clear();
+                        translateCache.putAll(next);
+                    }
+                    for (int idx : byText.get(original)) {
+                        results[idx] = out;
+                        done++;
+                    }
+                }
+                // 渐进填回已完成部分
+                applyTranslations(tab, ids, results);
+            }
+            persistTranslateCache();
+        }
+        boolean anyTranslated = false;
+        for (int i = 0; i < results.length; i++) {
+            if (results[i] != null && !results[i].equals(texts.get(i))) {
+                anyTranslated = true;
+                break;
+            }
+        }
+        final boolean translatedOk = anyTranslated;
+        handler.post(() -> {
+            tab.translating = false;
+            tab.translated = translatedOk;
+            updateFabs();
+            if (!translatedOk && !reasons.isEmpty()) {
+                log("[translate] 全部失败 " + hostOf(tab.url) + "："
+                        + TranslateLogic.INSTANCE.describeFailure(reasons));
+            }
+        });
+    }
+
+    private void applyTranslations(Tab tab, List<Integer> ids, String[] results) {
+        if (bridge == null) return;
+        try {
+            JSONArray items = new JSONArray();
+            for (int i = 0; i < results.length; i++) {
+                if (results[i] == null) continue;
+                JSONObject item = new JSONObject();
+                item.put("id", ids.get(i));
+                item.put("text", results[i]);
+                items.put(item);
+            }
+            if (items.length() > 0) {
+                log("[translate] 填回 " + items.length() + " 段");
+                bridge.applyTranslations(tab.url, items);
+            }
+        } catch (Exception e) {
+            log("[translate] 填回失败：" + e.getMessage());
+        }
+    }
+
+    /** 一组文本按通道顺序翻译，返回与输入等长（失败位 null）。 */
+    private List<String> translateGroup(List<String> texts, List<String> reasons) {
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < texts.size(); i++) out.add(null);
+        List<TranslateLogic.Channel> channels = channelCooldown.order(
+                Arrays.asList(TranslateLogic.Channel.CLIENTS5,
+                        TranslateLogic.Channel.GTX,
+                        TranslateLogic.Channel.MYMEMORY),
+                System.currentTimeMillis());
+        for (TranslateLogic.Channel channel : channels) {
+            if (!out.contains(null)) break;
+            try {
+                List<String> result = translateViaChannel(channel, texts);
+                for (int i = 0; i < texts.size(); i++) {
+                    if (out.get(i) == null && result.get(i) != null
+                            && !result.get(i).isBlank()) {
+                        out.set(i, result.get(i));
+                    }
+                }
+            } catch (Throwable e) {
+                String reason = TranslateLogic.INSTANCE.describeError(e);
+                reasons.add(channel.name() + " " + reason);
+                if (TranslateLogic.INSTANCE.isRateLimitError(reason)
+                        || TranslateLogic.INSTANCE.isRateLimitError(e.getMessage())) {
+                    channelCooldown.markRateLimited(channel,
+                            System.currentTimeMillis());
+                }
+            }
+        }
+        return out;
+    }
+
+    private List<String> translateViaChannel(TranslateLogic.Channel channel,
+            List<String> texts) throws Exception {
+        String ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 "
+                + "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+        switch (channel) {
+            case CLIENTS5: {
+                String url = TranslateLogic.INSTANCE.buildClients5Url(texts, "zh-CN");
+                String json = requestWithRetry(channel, url, ua);
+                List<String> parsed = TranslateLogic.INSTANCE
+                        .parseClients5Response(json, texts.size());
+                if (parsed == null) throw new IllegalStateException("clients5 解析失败");
+                return parsed;
+            }
+            case GTX: {
+                List<String> out = new ArrayList<>();
+                for (String text : texts) {
+                    String url = TranslateLogic.INSTANCE.buildGtxUrl(text, "zh-CN");
+                    String json = requestWithRetry(channel, url, ua);
+                    String parsed = TranslateLogic.INSTANCE.parseGtxResponse(json);
+                    out.add(parsed.isBlank() ? null : parsed);
+                }
+                return out;
+            }
+            default: { // MYMEMORY
+                List<String> out = new ArrayList<>();
+                for (String text : texts) {
+                    String url = TranslateLogic.INSTANCE.buildMyMemoryUrl(text);
+                    String json = requestWithRetry(channel, url, ua);
+                    out.add(parseMyMemory(json));
+                }
+                return out;
+            }
+        }
+    }
+
+    private String parseMyMemory(String json) {
+        try {
+            JSONObject root = new JSONObject(json);
+            if (root.optInt("responseStatus", 0) != 200) return null;
+            JSONObject data = root.optJSONObject("responseData");
+            String text = data != null ? data.optString("translatedText") : "";
+            return text.isBlank() ? null : text;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String requestWithRetry(TranslateLogic.Channel channel, String url,
+            String ua) throws Exception {
+        Exception last = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (attempt > 0) {
+                Thread.sleep(TranslateLogic.INSTANCE.backoffDelayMs(attempt - 1,
+                        500, 4000));
+            }
+            try {
+                return ProxyHttp.INSTANCE.getText(url, proxy.appRoute(), ua,
+                        2 * 1024 * 1024);
+            } catch (Exception e) {
+                last = e;
+                if (TranslateLogic.INSTANCE.isRateLimitError(e.getMessage())) {
+                    throw e;
+                }
+            }
+        }
+        throw last;
+    }
+
+    // ------------------------------------------------------------ 扫码
+
+    private void startQrScan() {
+        qrForNodeImport = false;
+        launchQrScanner();
+    }
+
+    /** 代理页扫码导入节点（v0.2.4，相机+相册复用扫码组件）。 */
+    private void startQrScanForNode() {
+        qrForNodeImport = true;
+        launchQrScanner();
+    }
+
+    private void launchQrScanner() {
+        if (checkSelfPermission(Manifest.permission.CAMERA)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.CAMERA},
+                    REQ_CAMERA);
+            return;
+        }
+        startActivityForResult(new Intent(this, QrScannerActivity.class), REQ_QR);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+            int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_CAMERA && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            startActivityForResult(new Intent(this, QrScannerActivity.class),
+                    REQ_QR);
+        }
+    }
+
+    private void handleQrText(String raw) {
+        QrContent content = QrContentLogic.INSTANCE.classify(raw);
+        boolean forNode = qrForNodeImport;
+        qrForNodeImport = false;
+        if (forNode && !(content instanceof QrContent.NodeLink)) {
+            toast("这不是节点链接");
+            showProxyPage();
+            return;
+        }
+        if (content instanceof QrContent.Url) {
+            navigate(((QrContent.Url) content).getUrl());
+        } else if (content instanceof QrContent.NodeLink) {
+            String result = proxy.importText(
+                    ((QrContent.NodeLink) content).getLink());
+            toast(result);
+            if (result.startsWith("已导入")) setLocalNodesExpanded(true);
+            applyCoreThen(null);
+            showProxyPage();
+        } else if (content instanceof QrContent.Search) {
+            navigate(((QrContent.Search) content).getQuery());
+        } else {
+            String text = ((QrContent.Text) content).getText();
+            dialogBuilder()
+                    .setTitle("扫码结果")
+                    .setMessage(text)
+                    .setPositiveButton("复制", (d, w) -> copyToClipboard(text))
+                    .setNegativeButton("关闭", null)
+                    .show();
+        }
+    }
+
+    // ------------------------------------------------------------ 内核编排
+
+    private void setSystemEnabled(boolean enabled) {
+        if (!enabled) {
+            proxy.setSystemEnabled(false);
+            applyCoreThen(() -> stopVpnService());
+            updateFabs();
+            return;
+        }
+        Intent prepare = VpnService.prepare(this);
+        if (prepare != null) {
+            startActivityForResult(prepare, REQ_VPN);
+        } else {
+            enableSystem();
+        }
+    }
+
+    private void enableSystem() {
+        proxy.setSystemEnabled(true);
+        startVpnService();
+        handler.postDelayed(() -> applyCoreThen(null), 600);
+        updateFabs();
+    }
+
+    private void startVpnService() {
+        Intent intent = new Intent(this, BoxVpnService.class)
+                .setAction(BoxVpnService.ACTION_START);
+        startForegroundService(intent);
+    }
+
+    private void stopVpnService() {
+        Intent intent = new Intent(this, BoxVpnService.class)
+                .setAction(BoxVpnService.ACTION_STOP);
+        startService(intent);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_VPN) {
+            if (resultCode == RESULT_OK) {
+                enableSystem();
+            } else {
+                proxy.setSystemEnabled(false);
+                toast("系统代理需要 VPN 授权");
+                if ("proxy".equals(currentListKind)) showProxyPage();
+            }
+        } else if (requestCode == REQ_QR) {
+            if (resultCode == RESULT_OK && data != null) {
+                String text = data.getStringExtra("qr_text");
+                if (text != null && !text.trim().isEmpty()) {
+                    handleQrText(text);
+                } else {
+                    qrForNodeImport = false;
+                }
+            } else {
+                qrForNodeImport = false;
+            }
+        } else if (requestCode == REQ_FILE) {
+            if (pendingFilePrompt != null && pendingFileResult != null) {
+                if (resultCode == RESULT_OK && data != null) {
+                    List<Uri> uris = new ArrayList<>();
+                    if (data.getClipData() != null) {
+                        for (int i = 0; i < data.getClipData().getItemCount(); i++) {
+                            uris.add(data.getClipData().getItemAt(i).getUri());
+                        }
+                    } else if (data.getData() != null) {
+                        uris.add(data.getData());
+                    }
+                    if (!uris.isEmpty()) {
+                        pendingFileResult.complete(pendingFilePrompt.confirm(
+                                this, uris.toArray(new Uri[0])));
+                    } else {
+                        pendingFileResult.complete(pendingFilePrompt.dismiss());
+                    }
+                } else {
+                    pendingFileResult.complete(pendingFilePrompt.dismiss());
+                }
+                pendingFilePrompt = null;
+                pendingFileResult = null;
+            }
+        }
+    }
+
+    private void applyCoreThen(Runnable after) {
+        applyCoreThen(after, false);
+    }
+
+    private void applyCoreThen(Runnable after, boolean toastResult) {
+        proxy.applyCore(error -> {
+            handler.post(() -> {
+                if (error != null) {
+                    log("[core] 切换失败：" + error);
+                    toast(toastResult ? "重连失败：" + error
+                            : "代理切换失败：" + error);
+                } else {
+                    if (toastResult) toast("重连成功");
+                    log("[core] 已切换 浏览器=" + proxy.getBrowserEnabled()
+                            + " 系统=" + proxy.getSystemEnabled()
+                            + " 端口=" + proxy.getMixedPort());
+                }
+                updateFabs();
+                // v0.2.12：开关打开/配置变化后内核就绪，自动测延迟
+                if (error == null) maybeAutoMeasureLatency(true);
+                if (after != null) after.run();
+            });
+            return kotlin.Unit.INSTANCE;
+        });
+    }
+
+    private void pollRevoke() {
+        int revoke = ServiceState.INSTANCE.getRevokeCounter().getValue();
+        if (revoke != lastRevoke) {
+            lastRevoke = revoke;
+            if (proxy.getSystemEnabled()) {
+                proxy.setSystemEnabled(false);
+                log("[core] 系统代理被顶掉，回落并重建内核");
+                applyCoreThen(null);
+                if ("proxy".equals(currentListKind)
+                        && listPage.getVisibility() == View.VISIBLE) {
+                    showProxyPage();
+                }
+            }
+        }
+        if (foreground) {
+            handler.postDelayed(this::pollRevoke, V023Logic.REVOKE_POLL_MS);
+        }
+    }
+
+    // ------------------------------------------------------------ 日志/错误页
+
+    private void buildLogPage() {
+        logPage = new ScrollView(this);
+        themeBg(logPage, V023Logic.ROLE_BG);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout row = new LinearLayout(this);
+        row.addView(textButton("‹ 返回", v -> showPage(browserPage)));
+        row.addView(textButton("复制日志", v -> {
+            copyToClipboard(logText.getText().toString());
+            toast("已复制（发我前删掉节点链接）");
+        }));
+        row.addView(textButton("刷新", v -> refreshLog()));
+        row.addView(textButton("清除日志", v -> clearLogs()));
+        content.addView(row);
+        logText = new TextView(this);
+        themeText(logText, V023Logic.ROLE_FG);
+        logText.setTextSize(11);
+        logText.setTextIsSelectable(true);
+        logText.setPadding(dp(12), dp(8), dp(12), dp(24));
+        content.addView(logText);
+        logPage.addView(content);
+        root.addView(logPage, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        logPage.setVisibility(View.GONE);
+    }
+
+    private void buildErrorPage() {
+        errorPage = new LinearLayout(this);
+        errorPage.setOrientation(LinearLayout.VERTICAL);
+        themeBg(errorPage, V023Logic.ROLE_BG);
+        errorPage.addView(label("出错了（没有闪退）", 18, fgColor()));
+        LinearLayout row = new LinearLayout(this);
+        row.addView(textButton("重试", v -> {
+            showPage(browserPage);
+            runtime = null;
+            applyCoreThen(() -> initGecko());
+        }));
+        row.addView(textButton("看日志", v -> {
+            refreshLog();
+            showPage(logPage);
+        }));
+        row.addView(textButton("复制错误", v ->
+                copyToClipboard(errorText.getText().toString())));
+        errorPage.addView(row);
+        ScrollView scroll = new ScrollView(this);
+        errorText = new TextView(this);
+        themeText(errorText, V023Logic.ROLE_FG);
+        errorText.setTextSize(11);
+        errorText.setTextIsSelectable(true);
+        errorText.setPadding(dp(12), dp(8), dp(12), dp(24));
+        scroll.addView(errorText);
+        errorPage.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(errorPage, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        errorPage.setVisibility(View.GONE);
+    }
+
+    private void showError(String message) {
+        errorText.setText(message);
+        showPage(errorPage);
+    }
+
+    private void log(String line) {
+        synchronized (appLog) {
+            appLog.append(line).append('\n');
+            if (appLog.length() > 60000) {
+                appLog.delete(0, appLog.length() - 60000);
+            }
+        }
+    }
+
+    /** 清除全部日志：App 日志 + 崩溃日志 + 内核日志，界面立即刷新。 */
+    private void clearLogs() {
+        synchronized (appLog) {
+            appLog.setLength(0);
+        }
+        new File(getFilesDir(), BoxApplication.CRASH_LOG).delete();
+        File dir = getExternalFilesDir(null);
+        File boxLog = new File(dir != null ? dir : getFilesDir(), "box.log");
+        try (java.io.RandomAccessFile raf =
+                new java.io.RandomAccessFile(boxLog, "rw")) {
+            raf.setLength(0);
+        } catch (Exception ignored) {
+            boxLog.delete();
+        }
+        refreshLog();
+        toast("日志已清除");
+    }
+
+    private void refreshLog() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("=== f v").append(VERSION)
+                .append(" 日志（发我前删掉节点链接/UUID）===\n");
+        File crash = new File(getFilesDir(), BoxApplication.CRASH_LOG);
+        if (crash.exists()) {
+            sb.append("\n=== 上次崩溃堆栈 crash.log ===\n");
+            try {
+                sb.append(new String(Files.readAllBytes(crash.toPath()),
+                        StandardCharsets.UTF_8)).append('\n');
+            } catch (Exception e) {
+                sb.append("读取失败：").append(e.getMessage()).append('\n');
+            }
+        }
+        synchronized (appLog) {
+            sb.append(appLog);
+        }
+        File dir = getExternalFilesDir(null);
+        File boxLog = new File(dir != null ? dir : getFilesDir(), "box.log");
+        sb.append("\n=== sing-box 内核日志 ===\n");
+        try {
+            if (boxLog.exists()) {
+                String text = new String(Files.readAllBytes(boxLog.toPath()),
+                        StandardCharsets.UTF_8);
+                text = text.replace("\u0000", "");
+                sb.append(text.length() > 30000
+                        ? text.substring(text.length() - 30000) : text);
+            } else {
+                sb.append("(暂无)\n");
+            }
+        } catch (Exception e) {
+            sb.append("读取失败：").append(e.getMessage());
+        }
+        logText.setText(sb.toString());
+    }
+
+    private String hostOf(String url) {
+        if (url == null) return "";
+        try {
+            String host = Uri.parse(url).getHost();
+            return host != null ? host : url;
+        } catch (Exception e) {
+            return url;
+        }
+    }
+
+    private void toast(String text) {
+        Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (fullscreen) {
+            setFullscreen(false);
+            Tab t = currentTab();
+            if (t != null && t.session != null) t.session.exitFullScreen();
+            return;
+        }
+        if (findBar.getVisibility() == View.VISIBLE) {
+            findBar.setVisibility(View.GONE);
+            return;
+        }
+        if (listPage.getVisibility() == View.VISIBLE
+                || logPage.getVisibility() == View.VISIBLE
+                || errorPage.getVisibility() == View.VISIBLE) {
+            showPage(browserPage);
+            updateFabs();
+            return;
+        }
+        Tab tab = currentTab();
+        if (tab != null && !tab.home && tab.canBack && tab.session != null) {
+            tab.session.goBack();
+        } else if (tab != null && !tab.home) {
+            goHome();
+        } else {
+            moveTaskToBack(true);
+        }
+    }
+}

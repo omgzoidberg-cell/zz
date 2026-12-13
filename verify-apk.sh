@@ -1,0 +1,91 @@
+#!/bin/bash
+export JAVA_TOOL_OPTIONS="-Dfile.encoding=UTF-8"
+set -e
+APK=${1:-~/workspace/火狐.apk}
+BT=~/toolchain/android-sdk/build-tools/37.0.0
+python3 - "$APK" <<'PY'
+import re, sys, zipfile
+apk = sys.argv[1]
+with zipfile.ZipFile(apk) as z:
+    names = z.namelist()
+    dex = sorted([n for n in names if re.fullmatch(r'classes\d*\.dex', n)],
+                 key=lambda n: int(re.search(r'(\d*)\.dex', n).group(1) or 1))
+    nums = [int(re.search(r'(\d*)\.dex', n).group(1) or 1) for n in dex]
+    assert nums == list(range(1, len(nums) + 1)), f"dex 不连续 {dex}"
+    homes = [n for n in dex if b'Lcom/diga/gecko/MainActivity;' in z.read(n)]
+    assert len(homes) == 1, f"应用代码 dex 数 {homes}"
+    app = z.read(homes[0])
+    for s in ['network.proxy.socks_remote_dns', '0.2.12', 'solidSwitchTrack', 'maybeAutoMeasureLatency', '链式代理', '国内节点做前置', 'muse.ai', 'getPullRefreshEnabled', '重连内核', '节点详情', '重连成功', '深色模式', '清除日志', '取消下载', 'vpn', '未连接', '添加到主页', '扫码导入节点', '本地节点', '已在主页', '这不是节点链接', '已连接', '文字大小', '删除', '下拉刷新', '松开刷新', '[media]', '[window]', '本站文字大小', '跟随全局', 'zz',
+              '上次崩溃堆栈', '出错了（没有闪退）', '允许翻译的网站',
+              '下载列表', '广告/跟踪拦截', '浏览器标识', '添加订阅',
+              '无痕标签', 'diga-bridge']:
+        assert s.encode() in app, f"缺关键字符串 {s}"
+    sos = [n for n in names if n.endswith('.so')]
+    assert any('libxul' in n for n in sos), "缺 Gecko libxul"
+    assert any('libbox' in n or 'libgojni' in n for n in sos), f"缺 libbox {sos}"
+    assert 'assets/omni.ja' in names, "缺 omni.ja"
+    assert 'resources.arsc' in names, "缺 resources.arsc"
+    assert 'assets/diga-bridge/manifest.json' in names, "缺扩展桥 manifest"
+    assert 'assets/diga-bridge/background.js' in names, "缺扩展桥 background"
+    assert 'assets/diga-bridge/content.js' in names, "缺扩展桥 content"
+    import json as _json
+    _manifest = _json.loads(z.read('assets/diga-bridge/manifest.json'))
+    assert 'geckoViewAddons' in _manifest['permissions'], "扩展缺 geckoViewAddons（翻译桥连不上）"
+    assert _manifest['version'] != '1.0', "扩展 version 未 bump"
+    print("dex", dex, "app", homes)
+    print("so", [n for n in sos if 'arm64' in n][:20])
+print("verify ok")
+PY
+# 缺类检查：dex 里引用但未定义的类（v0.1.0 闪退根因就是 KMP 空壳包缺类，
+# InitializationProvider 在 Application.onCreate 前 NoClassDefFoundError）。
+# 平台类与 GMS 可选引用的 fragment/activity 在白名单内。
+TMPD=$(mktemp -d)
+trap 'rm -rf "$TMPD"' EXIT
+(cd "$TMPD" && unzip -o -q "$APK" 'classes*.dex')
+for d in "$TMPD"/classes*.dex; do
+  "$BT/dexdump" "$d" > "$d.dump" 2>/dev/null
+  grep "Class descriptor" "$d.dump" | grep -o "'[^']*'" | tr -d "'" >> "$TMPD/defined.txt"
+done
+python3 - "$TMPD" <<'PY'
+import glob, re, sys
+tmpd = sys.argv[1]
+defined = set(l.strip() for l in open(f"{tmpd}/defined.txt") if l.strip())
+refs = set()
+for f in glob.glob(f"{tmpd}/*.dump"):
+    refs.update(re.findall(r"L[A-Za-z0-9_$/]+;", open(f, errors="ignore").read()))
+platform = ('Landroid/', 'Ljava/', 'Ljavax/', 'Ldalvik/', 'Lorg/json/',
+            'Lorg/w3c/', 'Lorg/xml/', 'Lorg/xmlpull/', 'Lorg/apache/',
+            'Lsun/', 'Ljdk/', 'Llibcore/', 'Lcom/android/',
+            'Landroidx/annotation/')
+# GMS 可选路径引用的 fragment/activity，官方 geckoview 依赖里也没有，运行时有保护
+optional = {'Landroidx/fragment/app/DialogFragment;',
+            'Landroidx/fragment/app/Fragment;',
+            'Landroidx/fragment/app/FragmentActivity;',
+            'Landroidx/fragment/app/FragmentManager;',
+            'Landroidx/activity/result/ActivityResultLauncher;'}
+missing = sorted(r for r in refs - defined
+                 if not r.startswith(platform) and r not in optional
+                 and '/' in r)  # 无包名的 List; 等是 dump 文本误匹配
+assert not missing, f"dex 缺类（会闪退）: {missing}"
+# 启动路径关键类必须在包里
+for must in ('Landroidx/collection/ArrayMap;',
+             'Landroidx/lifecycle/Lifecycle;',
+             'Landroidx/lifecycle/LifecycleOwner;',
+             'Lcom/google/common/collect/ImmutableList;',
+             'Lorg/mozilla/geckoview/GeckoRuntime;',
+             'Lcom/diga/gecko/MainActivity;',
+             'Lcom/diga/gecko/BoxApplication;',
+             'Lcom/diga/gecko/MediaPlaybackService;',
+             'Lorg/mozilla/geckoview/MediaSession;',
+             'Landroidx/media3/common/util/Util;'):
+    assert must in defined, f"缺启动关键类 {must}"
+print(f"缺类检查 ok: defined={len(defined)} refs={len(refs)}")
+PY
+# manifest 占位符必须已替换
+if "$BT/aapt2" dump xmltree "$APK" --file AndroidManifest.xml | grep -q '\${applicationId}'; then
+  echo "manifest 仍有未替换的 \${applicationId}"; exit 1
+fi
+echo "manifest 占位符 ok"
+$BT/aapt2 dump badging "$APK" | grep -E "package:|application:|native-code"
+$BT/apksigner verify --print-certs "$APK" | head -3
+ls -lh "$APK"; sha256sum "$APK"

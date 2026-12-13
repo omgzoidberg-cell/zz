@@ -1,0 +1,36 @@
+{
+  "background": {
+    "persistent": true,
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "diga-bridge@diga.local"
+    }
+  },
+  "content_scripts": [
+    {
+      "all_frames": false,
+      "js": [
+        "content.js"
+      ],
+      "matches": [
+        "<all_urls>"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "description": "f 内置桥：广告域名拦截 + 整页翻译文本提取/填回。由 App 经 nativeMessaging 下发配置与指令。",
+  "manifest_version": 2,
+  "name": "Diga Bridge",
+  "permissions": [
+    "webRequest",
+    "webRequestBlocking",
+    "<all_urls>",
+    "nativeMessaging",
+    "geckoViewAddons"
+  ],
+  "version": "1.2"
+}

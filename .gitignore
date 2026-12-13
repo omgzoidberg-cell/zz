@@ -1,0 +1,9 @@
+# 大文件与构建产物不进仓库
+app/libs/libbox.aar
+*.apk
+*.keystore
+*.jks
+build/
+app/build/
+.gradle/
+local.properties

@@ -1,0 +1,534 @@
+package com.diga.gecko.core
+
+import android.content.Context
+import com.diga.gecko.data.NodeProfile
+import com.diga.gecko.data.NodeStore
+import com.diga.gecko.data.RouteMode
+import com.diga.gecko.data.SubscriptionLogic
+import com.diga.gecko.parser.LinkParser
+import kotlin.concurrent.thread
+
+/**
+ * 火狐版代理编排：Gecko prefs 静态指向固定本地 mixed 端口，内核常驻。
+ * 浏览器开关关 -> 浏览器入口 direct 出站；开 -> 浏览器侧节点；
+ * 只开系统 -> 浏览器入口按系统侧选择接管（同 z v0.4.1 接管逻辑）；
+ * 双开 -> 浏览器走浏览器侧、其他 App 走系统侧。
+ * 切换开关/节点/模式只重建内核配置，Gecko runtime 不重启；
+ * 内核重建失败时端口无人监听，Gecko 连接失败（fail-closed，不直连）。
+ */
+class ProxyManager(private val context: Context) {
+
+    private val store = NodeStore(context)
+    var state: NodeStore.State = store.load()
+        private set
+    var browserEnabled: Boolean = false
+    val systemEnabled: Boolean get() = state.systemEnabled
+
+    /** 固定 mixed 端口：首次随机生成后持久化，Gecko 配置文件引用它。 */
+    val mixedPort: Int = run {
+        val prefs = context.getSharedPreferences("gecko", Context.MODE_PRIVATE)
+        var port = prefs.getInt("mixedPort", -1)
+        if (port <= 0) {
+            port = (20000..45000).random()
+            prefs.edit().putInt("mixedPort", port).apply()
+        }
+        port
+    }
+
+    @Volatile
+    var applying: Boolean = false
+        private set
+
+    fun save() {
+        store.save(state)
+    }
+
+    fun importText(text: String): String {
+        val result = LinkParser.parseText(text)
+        if (result.nodes.isEmpty()) {
+            return "导入失败：" + (result.errors.firstOrNull() ?: "没有可识别的节点")
+        }
+        val nodes = state.nodes + result.nodes
+        state = state.copy(
+            nodes = nodes,
+            selectedId = state.selectedId ?: result.nodes.first().id,
+            systemSelectedId = state.systemSelectedId ?: result.nodes.first().id,
+        )
+        save()
+        return "已导入 ${result.nodes.size} 个节点" +
+            if (result.skipped > 0) "，跳过 ${result.skipped} 行" else ""
+    }
+
+    /** 节点详情保存：按 id 替换并持久化（选择/订阅来源不变）。 */
+    fun updateNode(node: NodeProfile) {
+        state = state.copy(
+            nodes = state.nodes.map { if (it.id == node.id) node else it },
+        )
+        save()
+    }
+
+    fun deleteNode(id: String) {
+        val nodes = state.nodes.filter { it.id != id }
+        fun fix(sel: String?) = if (sel == id) nodes.firstOrNull()?.id else sel
+        fun fixAuto(sel: String?) = if (sel == id) null else sel
+        state = state.copy(
+            nodes = nodes,
+            selectedId = fix(state.selectedId),
+            systemSelectedId = fix(state.systemSelectedId),
+            domesticId = fixAuto(state.domesticId),
+            foreignId = fixAuto(state.foreignId),
+            systemDomesticId = fixAuto(state.systemDomesticId),
+            systemForeignId = fixAuto(state.systemForeignId),
+            // 链式的前置/落地被删 -> 该侧链式自动关，不生成坏配置
+            browserChainEnabled = state.browserChainEnabled &&
+                state.domesticId != id && state.foreignId != id,
+            systemChainEnabled = state.systemChainEnabled &&
+                state.systemDomesticId != id && state.systemForeignId != id,
+        )
+        save()
+    }
+
+    fun select(side: ProxySide, id: String) {
+        state = if (side == ProxySide.BROWSER) {
+            state.copy(selectedId = id)
+        } else {
+            state.copy(systemSelectedId = id)
+        }
+        save()
+    }
+
+    fun setMode(side: ProxySide, mode: RouteMode) {
+        state = if (side == ProxySide.BROWSER) {
+            state.copy(routeMode = mode)
+        } else {
+            state.copy(systemRouteMode = mode)
+        }
+        save()
+    }
+
+    fun setAutoNode(side: ProxySide, domestic: Boolean, id: String) {
+        state = when {
+            side == ProxySide.BROWSER && domestic -> state.copy(domesticId = id)
+            side == ProxySide.BROWSER -> state.copy(foreignId = id)
+            domestic -> state.copy(systemDomesticId = id)
+            else -> state.copy(systemForeignId = id)
+        }
+        // 链式开着时改选导致组合无效（选重/协议不兼容）-> 自动关链，
+        // UI 在调用前对比 chainEnabled 变化给用户提示，不静默坏配置
+        if (chainEnabled(side) && chainError(side) != null) {
+            state = if (side == ProxySide.BROWSER) {
+                state.copy(browserChainEnabled = false)
+            } else {
+                state.copy(systemChainEnabled = false)
+            }
+        }
+        save()
+    }
+
+    /** 该侧链式开关当前状态。 */
+    fun chainEnabled(side: ProxySide): Boolean =
+        if (side == ProxySide.BROWSER) state.browserChainEnabled
+        else state.systemChainEnabled
+
+    /** 该侧按当前国内/国外选择开链式的校验错误，null 表示可开。 */
+    fun chainError(side: ProxySide): String? {
+        val sel = if (side == ProxySide.BROWSER) {
+            state.browserSelection
+        } else {
+            state.systemSelection
+        }
+        return V0211Logic.chainError(
+            nodeById(sel.domesticId), nodeById(sel.foreignId),
+        )
+    }
+
+    /**
+     * 开/关该侧链式。开启时先校验（未选齐/选重/协议不兼容都阻止并
+     * 返回中文原因，不落盘）；关闭永远成功。返回 null 表示成功。
+     */
+    fun setChainEnabled(side: ProxySide, enabled: Boolean): String? {
+        if (enabled) {
+            val error = chainError(side)
+            if (error != null) return error
+        }
+        state = if (side == ProxySide.BROWSER) {
+            state.copy(browserChainEnabled = enabled)
+        } else {
+            state.copy(systemChainEnabled = enabled)
+        }
+        save()
+        return null
+    }
+
+    fun setSystemEnabled(enabled: Boolean) {
+        state = state.copy(systemEnabled = enabled)
+        save()
+    }
+
+    fun nodeById(id: String?): NodeProfile? =
+        state.nodes.firstOrNull { it.id == id }
+
+    /**
+     * App 自发请求（下载/翻译/图标/订阅）的统一路由：永远经内核固定
+     * mixed 端口。浏览器开关关时内核浏览器入口是 direct 出站，请求照常
+     * 直连出去；内核挂了端口无人监听，请求直接失败，绝不绕过内核直连
+     * （fail-closed，同 Gecko prefs 的语义）。
+     */
+    fun appRoute(): ProxyRoute = ProxyRoute.Socks(mixedPort)
+
+    /**
+     * 订阅开关（照搬 z 语义）：关时订阅节点保留、照常可选，只停 24h
+     * 自动更新；不影响节点可选范围，ConfigBuilder 无需感知，
+     * 因此切换后不需要 applyCore。开时调用方自行检查到期订阅并
+     * 逐个 updateSubscription（z 的 maybeAutoUpdateSubscriptions）。
+     */
+    fun setSubscriptionEnabled(enabled: Boolean) {
+        state = state.copy(subscriptionEnabled = enabled)
+        save()
+    }
+
+    /**
+     * 新增订阅并落盘，返回新订阅 id。只存不拉取，调用方随后
+     * updateSubscription(id) 拉节点。名称为空时只用主机名，
+     * 不把可能含 token 的完整链接显示出来（同 z）。
+     */
+    fun addSubscription(url: String, name: String): String {
+        val trimmed = url.trim()
+        val sub = NodeStore.Subscription(
+            id = java.util.UUID.randomUUID().toString(),
+            url = trimmed,
+            name = name.trim().ifBlank {
+                runCatching { java.net.URI(trimmed).host }.getOrNull()
+                    ?.takeIf { it.isNotBlank() } ?: "订阅"
+            },
+            updatedAt = 0,
+        )
+        state = state.copy(subscriptions = state.subscriptions + sub)
+        save()
+        return sub.id
+    }
+
+    /** 删除订阅及其名下节点；两侧选中被删回退剩余第一个，国内/国外置空。 */
+    fun removeSubscription(id: String) {
+        val removedIds = state.nodes
+            .filter { it.subscriptionId == id }
+            .map { it.id }
+            .toSet()
+        val remaining = state.nodes.filter { it.subscriptionId != id }
+        fun fix(sel: String?) =
+            if (sel != null && sel in removedIds) remaining.firstOrNull()?.id else sel
+        fun fixAuto(sel: String?) =
+            if (sel != null && sel in removedIds) null else sel
+        state = state.copy(
+            nodes = remaining,
+            subscriptions = state.subscriptions.filter { it.id != id },
+            selectedId = fix(state.selectedId),
+            systemSelectedId = fix(state.systemSelectedId),
+            domesticId = fixAuto(state.domesticId),
+            foreignId = fixAuto(state.foreignId),
+            systemDomesticId = fixAuto(state.systemDomesticId),
+            systemForeignId = fixAuto(state.systemForeignId),
+            browserChainEnabled = state.browserChainEnabled &&
+                state.domesticId !in removedIds &&
+                state.foreignId !in removedIds,
+            systemChainEnabled = state.systemChainEnabled &&
+                state.systemDomesticId !in removedIds &&
+                state.systemForeignId !in removedIds,
+        )
+        save()
+    }
+
+    /**
+     * 拉取并更新订阅（IO 线程，回调不在主线程，同 applyCore 约定）。
+     * 经内核 mixed 端口拉取（浏览器关时 direct 出站，内核挂了直接失败，
+     * 不绕过内核）；订阅链接绝不进日志/错误信息。
+     * 解析不到节点算失败，不清空旧节点。成功后合并节点、remap 两侧
+     * selected/domestic/foreign 与流量统计，更新 updatedAt 并落盘；
+     * 若当前生效节点被换掉，调用方应再 applyCore。
+     * 回调 null = 成功，否则错误描述（不含链接）。
+     */
+    fun updateSubscription(id: String, onDone: (String?) -> Unit) {
+        thread(name = "subscription-update") {
+            val sub = state.subscriptions.firstOrNull { it.id == id }
+            if (sub == null) {
+                onDone("订阅不存在")
+                return@thread
+            }
+            val error = runCatching {
+                val text = ProxyHttp.getText(
+                    url = sub.url,
+                    route = appRoute(),
+                    userAgent = "f/0.2.0",
+                )
+                val parsed = LinkParser.parseText(text)
+                check(parsed.nodes.isNotEmpty()) { "订阅内容里没有可用的节点" }
+                // 合并时读最新 state，避免拉取期间 UI 改动被覆盖
+                synchronized(this) {
+                    val merged = SubscriptionLogic.replaceSubscriptionNodes(
+                        existing = state.nodes,
+                        subscriptionId = id,
+                        newNodes = parsed.nodes,
+                        selectedId = state.selectedId,
+                        domesticId = state.domesticId,
+                        foreignId = state.foreignId,
+                    )
+                    // 系统侧选择同步迁移：id 映射命中换新 id，被删回落/置空
+                    fun remap(sel: String?): String? =
+                        sel?.let { merged.idMapping[it] ?: it }
+                            ?.takeIf { mapped -> merged.nodes.any { it.id == mapped } }
+                    val traffic = if (merged.idMapping.isEmpty()) {
+                        state.traffic
+                    } else {
+                        state.traffic.entries.associate { (nodeId, t) ->
+                            (merged.idMapping[nodeId] ?: nodeId) to t
+                        }
+                    }
+                    state = state.copy(
+                        nodes = merged.nodes,
+                        selectedId = merged.selectedId,
+                        domesticId = merged.domesticId,
+                        foreignId = merged.foreignId,
+                        systemSelectedId = remap(state.systemSelectedId)
+                            ?: merged.nodes.firstOrNull()?.id,
+                        systemDomesticId = remap(state.systemDomesticId),
+                        systemForeignId = remap(state.systemForeignId),
+                        // 订阅更新后链式组合可能失效（节点被换/协议变化）：
+                        // 先保留，下面统一校验，失效自动关链
+                        browserChainEnabled = state.browserChainEnabled,
+                        systemChainEnabled = state.systemChainEnabled,
+                        traffic = traffic,
+                        subscriptions = state.subscriptions.map {
+                            if (it.id == id) {
+                                it.copy(updatedAt = System.currentTimeMillis())
+                            } else {
+                                it
+                            }
+                        },
+                    )
+                    if (state.browserChainEnabled &&
+                        chainError(ProxySide.BROWSER) != null
+                    ) {
+                        state = state.copy(browserChainEnabled = false)
+                    }
+                    if (state.systemChainEnabled &&
+                        chainError(ProxySide.SYSTEM) != null
+                    ) {
+                        state = state.copy(systemChainEnabled = false)
+                    }
+                    save()
+                }
+            }.exceptionOrNull()?.let { e -> sanitizeError(e, sub.url) }
+            onDone(error)
+        }
+    }
+
+    /** 错误信息脱敏：订阅链接（含 token）绝不出现在回调/日志里。 */
+    private fun sanitizeError(e: Throwable, url: String): String {
+        val message = e.message ?: return "网络错误"
+        // URISyntaxException 等异常信息会带上完整链接，直接换成通用描述
+        if (message.contains(url) || message.contains("://")) return "网络错误"
+        return message
+    }
+
+    /**
+     * 经内核测 generate_204 延迟（IO 线程，回调不在主线程）。
+     * 旧入口：测当前生效侧（浏览器开测浏览器侧，只开系统测系统侧，
+     * 双关回调 null）。主页延迟数字用它。
+     */
+    fun measureLatency(onDone: (Long?) -> Unit) {
+        val side = DualProxyLogic.effectiveBrowserSide(
+            browserEnabled, systemEnabled,
+        )
+        if (side == null) {
+            thread(name = "latency-measure") { onDone(null) }
+            return
+        }
+        measureLatency(side, onDone)
+    }
+
+    /**
+     * 测某一侧的 generate_204 延迟（v0.2.11 分侧测速）。
+     * 经 Clash API /proxies/{tag}/delay 按出站 tag 测：内核以该侧
+     * 出站为 dialer 请求 generate_204，链式时出站带 detour，测的
+     * 是整条链；双开不同节点时两 tag 不同，绝不测串。Clash API
+     * 本就随配置生成（随机回环端口），不新增入站、配置不变。
+     * 该侧没开直接回调 null（UI 显示 --，不测）。
+     *
+     * WireGuard 例外：WG 是 endpoint 不在 Clash outbound 表里，
+     * /proxies/{tag}/delay 会 404。此时回退旧路径（经 mixed 入口
+     * 请求 generate_204），但只在该侧正是浏览器入口生效侧时才测
+     * （浏览器开测浏览器 WG、只开系统测系统 WG 接管路径）；双开且
+     * 系统侧是 WG 时无法与浏览器侧分离，回调 null 显示 --，不假装
+     * 测了系统侧。内核挂了/端口未就绪回调 null，不直连回退。
+     */
+    fun measureLatency(side: ProxySide, onDone: (Long?) -> Unit) {
+        thread(name = "latency-measure-${side.name.lowercase()}") {
+            val enabled = if (side == ProxySide.BROWSER) {
+                browserEnabled
+            } else {
+                systemEnabled
+            }
+            if (!enabled) {
+                onDone(null)
+                return@thread
+            }
+            val sel = if (side == ProxySide.BROWSER) {
+                state.browserSelection
+            } else {
+                state.systemSelection
+            }
+            val exitNode = if (sel.chainEnabled) {
+                nodeById(sel.foreignId)
+            } else if (sel.routeMode == RouteMode.AUTO) {
+                nodeById(sel.foreignId) ?: nodeById(sel.selectedId)
+            } else {
+                nodeById(sel.selectedId) ?: state.nodes.firstOrNull()
+            }
+            val result = if (
+                exitNode?.protocol ==
+                com.diga.gecko.data.Protocol.WIREGUARD
+            ) {
+                measureWireGuardLatency(side)
+            } else {
+                measureClashDelay(side)
+            }
+            onDone(result)
+        }
+    }
+
+    /** Clash API 按出站测延迟；失败/超时返回 null。 */
+    private fun measureClashDelay(side: ProxySide): Long? {
+        val port = CoreController.clashApiPort
+        if (port <= 0) return null
+        return runCatching {
+            val url = java.net.URL(
+                "http://127.0.0.1:$port" + V0211Logic.clashDelayPath(side),
+            )
+            val conn = url.openConnection(java.net.Proxy.NO_PROXY)
+                as java.net.HttpURLConnection
+            conn.connectTimeout = 6000
+            conn.readTimeout = 6000
+            conn.requestMethod = "GET"
+            try {
+                if (conn.responseCode != 200) return@runCatching null
+                val body = conn.inputStream.bufferedReader().readText()
+                val delay = org.json.JSONObject(body).optLong("delay", -1)
+                if (delay > 0) delay else null
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    /** WireGuard 出口的延迟回退路径（见 measureLatency(side) 说明）。 */
+    private fun measureWireGuardLatency(side: ProxySide): Long? {
+        val effective = DualProxyLogic.effectiveBrowserSide(
+            browserEnabled, systemEnabled,
+        )
+        if (effective != side) return null
+        return runCatching {
+            val start = System.nanoTime()
+            val response = ProxyHttp.openGet(
+                url = V0211Logic.LATENCY_URL,
+                route = appRoute(),
+                userAgent = TranslateLogic.CHROME_UA,
+                connectTimeoutMs = 5000,
+                readTimeoutMs = 5000,
+            )
+            try {
+                check(response.status == 204) { "HTTP ${response.status}" }
+                (System.nanoTime() - start) / 1_000_000
+            } finally {
+                response.close()
+            }
+        }.getOrNull()
+    }
+
+    private fun sideConfig(side: ProxySide): ConfigBuilder.SideConfig? {
+        val sel = if (side == ProxySide.BROWSER) {
+            state.browserSelection
+        } else {
+            state.systemSelection
+        }
+        val node = nodeById(sel.selectedId) ?: state.nodes.firstOrNull()
+            ?: return null
+        return ConfigBuilder.SideConfig(
+            node = node,
+            routeMode = sel.routeMode,
+            domesticNode = nodeById(sel.domesticId),
+            foreignNode = nodeById(sel.foreignId),
+            chainEnabled = sel.chainEnabled,
+        )
+    }
+
+    /**
+     * 按当前双开关重建内核（IO 线程，回调回主线程由调用方处理）。
+     * 返回 null 成功，否则错误信息。系统侧开但 VPN 服务未注册时报错，
+     * 调用方应先走 VPN 授权并启动 BoxVpnService。
+     */
+    fun applyCore(onDone: (String?) -> Unit) {
+        if (applying) {
+            onDone("正在切换，请稍候")
+            return
+        }
+        applying = true
+        thread(name = "core-apply") {
+            val error = runCatching {
+                val effective = DualProxyLogic.effectiveBrowserSide(
+                    browserEnabled, systemEnabled,
+                )
+                val browserConfig = when (effective) {
+                    null -> ConfigBuilder.SideConfig(direct = true)
+                    ProxySide.BROWSER -> sideConfig(ProxySide.BROWSER)
+                        ?: error("还没有节点，先导入节点")
+                    ProxySide.SYSTEM -> sideConfig(ProxySide.SYSTEM)
+                        ?: error("还没有节点，先导入节点")
+                }
+                val systemConfig = if (systemEnabled) {
+                    sideConfig(ProxySide.SYSTEM) ?: error("还没有节点，先导入节点")
+                } else {
+                    null
+                }
+                ServiceState.setStatus(
+                    if (browserEnabled) {
+                        ConnectionStatus.STARTING
+                    } else {
+                        ConnectionStatus.STOPPED
+                    },
+                )
+                if (systemEnabled) {
+                    ServiceState.setSystemStatus(ConnectionStatus.STARTING)
+                }
+                CoreController.start(
+                    context, browserConfig, systemConfig, fixedPort = mixedPort,
+                )
+                ServiceState.setStatus(
+                    if (browserEnabled) {
+                        ConnectionStatus.STARTED
+                    } else {
+                        ConnectionStatus.STOPPED
+                    },
+                )
+                ServiceState.setSystemStatus(
+                    if (systemEnabled) {
+                        ConnectionStatus.STARTED
+                    } else {
+                        ConnectionStatus.STOPPED
+                    },
+                )
+                CoreController.updateVpnNotification(
+                    if (systemEnabled) "系统代理 · 已连接" else "系统代理",
+                )
+            }.exceptionOrNull()?.let { e ->
+                ServiceState.setError(e.message)
+                if (browserEnabled) ServiceState.setStatus(ConnectionStatus.STOPPED)
+                if (systemEnabled) {
+                    ServiceState.setSystemStatus(ConnectionStatus.STOPPED)
+                }
+                e.message ?: e.javaClass.simpleName
+            }
+            applying = false
+            onDone(error)
+        }
+    }
+}

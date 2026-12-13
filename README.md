@@ -1,0 +1,505 @@
+# zz（火狐版浏览器）v0.2.12
+
+## v0.2.12 开关实心轨道（修泛白）+ 延迟自动测
+
+- 泛白根因：颜色值是深红/深绿，但安卓自带 Switch 轨道半透明，
+  setTrackTintList 染色后叠白底成淡粉/淡绿。改自绘实心轨道/圆钮
+  drawable（V0212Logic 颜色几何单一事实源）：代理页底部三开关与
+  链式开关开启实心红色，设置普通开关实心绿色，关实心灰，
+  圆钮白+描边+投影，深浅都实心；代理开关放大尺寸保持。
+- 外观验证升级为像素断言：离屏渲染轨道到白底/黑底，采样像素
+  alpha=255 且等于目标实心色（红/绿/灰×深浅×开关全覆盖），
+  不再只查颜色数值。
+- 延迟自动测：进代理页（从未测/过期 30s 才测）与内核重建就绪后
+  （开关打开/节点/模式/链式变化）自动分侧 generate_204 测速，
+  不再默认 -- 等手动点；点数字手动重测保留，没开/测不通 --，
+  无后台周期轮询。分侧/整链/WG 例外沿用 v0.2.11 路径。
+
+
+## v0.2.11 代理页三开关改版 + 链式代理（国内前置/国外落地）
+
+- 代理页底部改三列：系统/浏览器/订阅每列开关在名字正上方、同时
+  可见可直接开关，点名字切页选节点。页脚固定高度 88dp+灰条
+  显式布局（v0.2.8 塌陷教训），内容区 weight=1 不被顶出。
+  三个代理开关放大 1.3 倍、开启红色（浅 D70015/深 FF453A），
+  设置里普通开关保持绿色。系统/浏览器开关旁各显示本侧延迟
+  （没开/测不通 --，点数字重测），订阅列无延迟。
+- 分侧测速：Clash API /proxies/{tag}/delay 按出站 tag 测
+  generate_204，链式时出站带 detour 测整链；双开不同节点
+  两 tag 分离不测串。Clash API 本就随配置生成，不新增入站。
+  WireGuard 是 endpoint 不在 Clash outbound 表，回退经 mixed
+  入口测，但只在该侧为浏览器入口生效侧时；双开且系统侧 WG
+  时显示 -- 不假装分离测。
+- 链式代理（方案一，每侧独立开关，默认关）：代理页系统/浏览器
+  页各有「链式代理」行，复用该侧国内/国外选择。关时生成配置
+  与旧版逐字一致（单测等价断言）。开时国外出站 detour 国内
+  出站：走国外的流量 手机→国内（前置）→国外（落地）→网站，
+  出口国外节点；远程 DNS detour 主出站跟落地走整链。分流模式
+  国内直连、自动模式国内走国内节点，都不进链；全局模式全部
+  流量走链（私有地址仍直连）。未选齐/选重/协议不兼容开启时
+  明确提示并阻止，ConfigBuilder 同样校验抛错 fail closed；
+  改选/删节点/订阅更新导致组合失效时自动关链并提示。
+- 协议矩阵：落地 VLESS/VMess 时四种前置都可；落地 Hy2/WG
+  （UDP）时前置须 Hy2/WG，VLESS/VMess 前置阻止（UDP 转发
+  依赖服务端、WS 节点常见不支持，语义不可靠）。
+
+验证：88 单元测试全过（新增 V0211LogicTest 7 个：链关配置等价/
+链开 detour+DNS+三模式路由/校验拦截/16 组合矩阵/链状态持久化/
+三列布局+红开关+延迟文案+分侧测速路径/源码接线；V029/V0210
+源码断言同步新布局与版本号）。sing-box check（自建
+with_wireguard 版）49 份真实生成配置全过：三模式×链开/关×
+浏览器/系统/双开/双开混合 24 份 + 直连 1 份 + 允许的协议
+组合 12 组×分流/全局 24 份；4 组 UDP 落地+TCP 前置组合被
+校验阻止不生成。verify-apk 通过（2 dex 连续、应用代码唯一、
+0.2.11/versionCode 15/label=zz、缺类 defined=19195、关键
+字符串含链式代理/国内节点做前置、同一 debug 证书）。
+真机未验证：三列开关观感与直接开关、两边延迟数字、链式实际
+出口与速度。
+
+
+## v0.2.10 下拉刷新误触发修复
+
+- 问题：muse.ai 网页版聊天往上翻记录（手指下滑）一直刷新。
+  根因 v0.2.6 下拉刷新只看外层 scrollY，聊天页外层固定高度
+  永远在顶部，内部聊天区滚动被误判为顶部下拉。
+- 三道门（V0210Logic）：① 设置「下拉刷新」开关，默认开、
+  持久化记住，老数据无字段按开；② muse.ai 本域与任意子域
+  默认不触发（fakemuse.ai / muse.ai.evil.com 不误伤）；
+  ③ 扩展 content script 在 touchstart/scroll 沿触点祖先找
+  overflow 可滚动容器，上报 pull-scroll-state「还能往上滚」，
+  原生侧只采信与本次手势时间窗重叠、同 host、可见页的上报；
+  能滚不刷新，滚到顶上报变 false 时重置下拉起点，须再继续
+  拉满触发距离松手才刷新。扩展 manifest bump 到 1.2 以便
+  ensureBuiltIn 更新已安装扩展。局限：content 只注入顶层
+  frame，跨域 iframe 内部滚动测不到；桥未就绪/非 http 页
+  无上报时靠开关与域名排除兜底。
+- 普通网页顶部下拉刷新保留（开关开时）；代理/节点/订阅/
+  翻译/下载/深色/文字缩放未改动，生成配置代码未触碰。
+
+验证：81 单元测试全过（新增 V0210LogicTest 6 个：域名匹配/
+开关默认与持久化往返/容器可滚判定/上报新鲜度与 host 核对/
+三道门组合/源码接线断言）；content.js 内部滚动上报经 Node
+假 DOM 模拟验证（能滚 true、到顶 false、去重、普通页 false）；
+verify-apk 通过（2 dex 连续、应用代码唯一、0.2.10/versionCode
+14/label=zz、缺类检查 defined=19191、关键字符串含 muse.ai/
+下拉刷新、扩展 manifest 1.2 与 pull-scroll-state 在包内；
+同一 debug 证书）。真机未验证：muse.ai 翻记录不再刷新、
+普通网页下拉刷新、设置开关重启记住。
+
+
+## v0.2.9 代理界面空白修复
+
+- 真机截图：代理页只剩标题、中间右侧开关和延迟 --，模式/
+  国内国外/节点列表/重连内核/底部三页全不见。v0.2.8 去掉底部
+  文字后布局回归：列表页脚手架靠 wrap_content + weight 隐式
+  撑开，且标签页给 listContent 设的 minimumHeight、ScrollView
+  滚动位置从不重置，切到代理页内容区被顶出可视区、页脚漂移，
+  残留 IME 底部 padding 还会把页脚顶到屏幕中间。
+- 修复：脚手架显式布局（内容区 weight=1 占满剩余高度、
+  fillViewport、页脚 wrap 贴底）；打开任何列表页重置
+  minimumHeight=0、滚动回顶部、收键盘并重新派发 insets；
+  代理页页脚开关行（56dp）与底部三页按键行（54dp）固定高度，
+  模式按钮固定 40dp。底部仍不显示「浏览器代理/系统代理」
+  文字，只留开关+延迟。布局规格见 V029Logic。
+
+验证：75 单元测试全过（新增 V029LogicTest 2 个：布局规格/
+源码布局断言）；sing-box check 6 份真实生成配置（直连/分流/
+全局/自动/双开/接管）全过；verify-apk 通过（2 dex 连续、
+应用代码唯一、0.2.9/label=zz、缺类检查、关键字符串含
+重连内核）。真机未验证：代理页深浅模式实际显示。
+
+
+## v0.2.8 站点文字缩放记住 + 代理页去文字 + 下载点按停止 + 改名 zz
+
+- 文字缩放按网站记住：BrowserSettings 新增 siteTextZoom
+  （host 小写 -> 百分比）持久化到 browser.json，重启恢复。
+  Gecko fontSizeFactor 是 runtime 全局值无 per-site 接口，
+  靠导航（onLocationChange）/切标签/启动时按当前 host
+  切换全局比例实现；未单独设置的站跟随全局 textZoom。
+  设置「文字大小」改全局比例；在网页上时另有「本站文字大小」
+  入口（显示 host 与已单独记住/跟随全局），对话框可选
+  80-150% 或「跟随全局」清除本站记录。清除浏览数据一并
+  清站点比例（提示文案已说明）。
+- 代理页底部去掉「浏览器代理/系统代理」文字（订阅页节点个数
+  文字一并去掉），三页一致只留开关，浏览器页另有延迟数字
+  （点数字重测），开关靠右。
+- 下载点一下停止：下载列表整行点按进行中即取消下载，
+  已完成点按打开，失败出菜单；长按菜单与右侧「⋯」保留。
+- 软件名 f 改 zz（strings app_name、设置关于行、VPN/媒体
+  通知标题），包名 com.diga.gecko 不变，覆盖安装保留数据。
+
+验证：73 单元测试全过（新增 V028LogicTest 3 个：站点比例
+优先/跟随全局、设置清除与持久化往返、下载点按动作）；
+sing-box check 6 份真实生成配置（直连/分流/全局/自动/双开/
+接管）全过；verify-apk 通过（2 dex 连续、应用代码唯一、
+0.2.8/label=zz、缺类检查 defined=19186、关键字符串含
+本站文字大小/跟随全局/zz；构建时 apksigner verify 同一
+debug 证书）。真机未验证：站点比例重启恢复与切站切换、
+代理页底部观感、下载点按停止、桌面图标名称刷新。
+
+
+## v0.2.7 视频站弹窗闪退修复 + 主页快捷方式黑屏修复
+
+- 弹窗闪退根因（真机日志定位）：视频站弹窗/跳转触发
+  NavigationDelegate.onNewSession，旧实现走 newTab()——里面
+  ensureSession 已 session.open(runtime) 并 loadUri，再把已打开的
+  session 返回给 Gecko。Gecko 要求返回未打开的新实例由它 open
+  绑定 window，于是 AssertionError: Must use an unopened
+  GeckoSession instance 经 GeckoResult 以 UncaughtException
+  冒泡整 App 闪退。与媒体服务无关（v0.2.6 媒体降级保留）。
+- 修复：createSession 只建不 open；普通标签（新建/恢复/切换）
+  ensureSession 负责 open（已 open 不重复）；弹窗标签
+  openPopupTab 创建未打开 session、标记 handedToGecko 后返回
+  Gecko，由它 open 并加载 uri，我们绝不 open/loadUri，下一帧
+  再挂 GeckoView；ensureSession 对 handed 的 session 不 open
+  防撞车。关闭标签 close 后引用置空、崩溃 session 置空重建，
+  禁止复用已关闭/已崩溃实例。生命周期状态机见 V027Logic。
+- 弹窗策略：http/https 与 about:blank（window.open 先空白后 JS
+  跳转）开新标签并切换过去；intent:/tel:/market: 等非网页
+  scheme 拦截返回 null 不崩，日志 [window] 记录。
+- GeckoResult 兜底：扩展桥 installBuiltIn/ensureBuiltIn 链、
+  StorageController.clearData 加 exceptionally 只记日志；
+  onNewSession/onLoadRequest/onLoadError 与 prompt 对话框
+  全 guard，失败 dismiss/拦截，不冒泡崩 App。崩溃日志保留。
+- 主页快捷方式黑屏根因链：①主页覆盖时 GeckoView 用 GONE，
+  SurfaceView surface 被销毁，点快捷方式重新 VISIBLE 同帧
+  loadUri 首帧画到未就绪 surface，页面加载完却黑屏；
+  ②navigate 只 loadUri 不校准 geckoView.setSession，view 上
+  挂着别的 session 时页面在后台加载、屏幕黑面。
+  修复：主页覆盖改 INVISIBLE 保 surface（主页层在上盖住）；
+  showWeb 用 coverUntilFirstPaint(主题背景色) 盖首帧黑面
+  （浅色白/深色黑不残留）；navigate 校准 setSession、
+  syncSessionActive、下一帧再 loadUri；恢复标签首次加载
+  同样等可见后下一帧 load。
+
+验证：70 单元测试全过（新增 V027LogicTest 6 个：session 状态机/
+shouldOpen/shouldCreate/只能返回未打开实例/弹窗判定/navigate
+校准）；sing-box check 6 份真实生成配置（直连/分流/全局/自动/
+双开/接管）全过；verify-apk 通过（2 dex 连续、应用代码唯一、
+0.2.7/label=f、缺类检查 defined=19183、关键字符串含 [window]；
+apksigner verify 同一 debug 证书）。真机未验证：视频站弹窗
+跳转与播放、主页快捷方式打开是否还黑屏（本机无模拟器）。
+
+
+## v0.2.6 视频闪退修复 + 下拉刷新 + 开关绿色 + 主页正方形入口
+
+## v0.2.6 视频闪退修复 + 下拉刷新 + 开关绿色 + 主页正方形入口
+
+- 视频点播放闪退修复：嫌疑链为 MediaSession.onPlay 直调旧版无保护的
+  MediaPlaybackService.start()（startForegroundService 无 try/catch，
+  服务内 plain startForeground 不带类型；targetSdk 36 / Android 14+
+  前台服务类型与启动时机要求更严，BoxVpnService 早已带类型调用并
+  降级，媒体服务没有）。任一异常从 Gecko delegate 冒泡即整 App
+  闪退。现在媒体链全程 catch 降级：服务用 ServiceCompat 带
+  mediaPlayback 类型 startForeground、失败降级 plain、再失败停服务；
+  start/update/stop、delegate、全屏切换、通知栏动作全 guard；
+  服务起不来只失去后台播放通知，视频前台继续播。日志补 [media]
+  定位行（activated/play/pause/deactivated/service=ok|degraded/
+  失败原因），真机再出问题看日志页即可定位。通知栏动作改
+  getForegroundService，避免后台 startService 被拒。
+- 下拉刷新网页：ScrollDelegate 记录每标签 scrollY，只观察
+  GeckoView 触摸不拦截（页面滚动/点击照常）；页面在顶部时竖直
+  下拉超 72dp 松手 reload，顶部胶囊指示「下拉刷新/松开刷新」。
+  起点在左右边缘手势区、主页、全屏、横向滑动占主导时不触发，
+  不抢边缘返回/前进与页面滚动。
+- 所有开关开启统一绿色（浅色 1E9E4A、深色 30D158），关闭灰不变，
+  对比度单测断言（与背景 ≥3:1、开/关可辨、G 通道占主导）。
+- 主页书签/代理改正方形入口（52dp 圆角图标盒+下方文字，与快捷
+  方式同尺寸风格、4 列网格对齐），不再显示节点信息/延迟行；
+  点按分别进书签二级页/代理页。主页搜索框往下移居中
+  （顶部留白 64->120dp）。
+
+验证：64 单元测试全过（新增 V026LogicTest 4 个：开关绿色对比度/
+下拉刷新判定/主页正方形入口与搜索下移/媒体降级）；sing-box check
+6 份真实生成配置（直连/分流/全局/自动/双开/接管）全过；
+verify-apk 通过（2 dex 连续、应用代码唯一、0.2.6/label=f、
+缺类检查 defined=19174 含 MediaPlaybackService/MediaSession/media3
+关键类、关键字符串含下拉刷新/松开刷新/[media]；构建时 apksigner
+verify 通过同一 debug 证书）。真机未验证：视频实际播放是否恢复
+（不宣称修好，若仍闪退看日志页 [media] 与崩溃堆栈）、下拉刷新
+手感、开关绿色观感、主页正方形入口与搜索居中观感。
+
+
+## v0.2.5 开关深蓝 + 文字缩放 + 连接悬浮一直显示 + 下载长按修复
+
+- 所有开关开启统一深蓝色：设置深色模式/广告拦截等普通开关与代理
+  三页开关同色（浅色 005FCC、深色 0066E0），关闭轨道可辨灰
+  （浅色 C7C7CC、深色 48484A，不再用近白分隔线色）。旧版普通
+  开关强调蓝 007AFF/0A84FF 真机上浅蓝发白、开没开看不清。
+  对比度单测断言（开启色比旧强调蓝深、与背景 ≥3:1、开/关可辨）。
+- 文字大小百分比缩放：设置「浏览」区新增「文字大小」单选
+  80/90/100/110/120/150%，经 Gecko fontSizeFactor 生效
+  （runtime 创建时写入 + 切换时 setFontSizeFactor 即时生效，
+  automaticFontSizeAdjustment 关掉以百分比为准），存量
+  textZoom 字段持久化记住，异常值吸附最近档位。
+- 连接悬浮键一直显示：开/关代理都在（主页/网页），小长方形
+  64×30dp 内「已连接」（绿底）/「未连接」（灰底）代替 vpn
+  三字母，状态随双开关实时更新；拖动记位置、点按进代理页、
+  长按断开（未连接时长按无操作）。
+- 下载长按取消/删除修复入口：v0.2.2 长按监听挂在 viaRow 标题的
+  parent（行内文字容器）上，箭头/右侧区域长按无反应且无可见
+  入口，用户找不到。改整行+所有子 View 都挂长按，右侧加可见
+  「⋯」点按出菜单；菜单动作按状态（进行中取消下载+删除、
+  已完成打开+删除、失败只删除），取消停流删临时文件、
+  删除清记录+文件+通知（原有逻辑不变）。
+
+验证：60 单元测试全过（新增 V025LogicTest 4 个：开关深蓝对比度/
+文字缩放档位与持久化/连接悬浮文案底色尺寸/下载菜单动作）；
+sing-box check 6 份真实生成配置（直连/分流/全局/自动/双开/接管）
+全过；verify-apk 通过（2 dex 连续、应用代码唯一、0.2.5/label=f、
+缺类检查 defined=19172、关键字符串含已连接/未连接/文字大小/删除）。
+真机未验证：开关深蓝观感、文字缩放实际效果、连接悬浮常显手感、
+下载长按/⋯ 菜单实际取消删除。
+
+## v0.2.4 悬浮拖动修复 + 扫码导入/本地折叠 + 添加到主页
+
+- vpn 悬浮拖动就断开根因：旧 attachDrag 触摸监听在 ACTION_DOWN 与
+  未超阈值的 MOVE 都 return false，View 长按计时照常跑；位移超阈值后
+  监听 return true 消费 MOVE，View 收不到 MOVE 取消长按，拖着超过
+  长按时长就误触发长按断开（翻译键同理会误弹菜单）。改监听全程消费、
+  自管点按/长按/拖动三判定：位移超 8dp = 拖动并取消长按计时（只移动
+  记位置），按住不动满 500ms = 长按，其余抬手 = 点按。
+- 代理开关开启颜色加深一档：浅色 007AFF→005FCC、深色 0A84FF→0066E0
+  （只代理页底部开关，设置普通开关不变；对比度单测断言）。
+- 主页扫码入口改名为正方形扫码图标（强调色四角取景框+中心方块，
+  24dp，深浅随主题），去掉「扫码」文字；多标签小正方形图标字号
+  20→15 再改小一号；主页搜索框上面的 f 去掉，搜索框上移留白。
+- 网页「添加到主页」：页面菜单（⋯）加入口，当前网站加为主页快捷方式
+  （页面标题+网址，favicon 由主页渲染时经内核抓取缓存）；同网址
+  （规范化去尾斜杠/主机小写）重复添加提示「已在主页」；无痕标签与
+  非 http/https 页面不收。
+- 代理界面二维码导入节点：右上角 + 菜单加「扫码导入节点」，相机+相册
+  复用扫码组件，四协议（VLESS/Hy2/VMess/WireGuard，含 hy2/wg 别名）
+  解析导入；扫到非节点链接提示「这不是节点链接」回代理页。顺带补
+  QrContent 分类漏掉的 vmess/wireguard（主页扫码同样受益）。
+- 本地导入节点单独可折叠列表：代理页系统/浏览器两页本地节点收进
+  「本地节点」分组（标题+个数+▾/▸），与订阅分组分开，展开/收起状态
+  持久化记住（BrowserSettings.localNodesExpanded，默认展开，老数据
+  无字段默认展开）；导入成功自动展开；节点点选/编辑/删除/设国内国外
+  不受影响。
+
+验证：56 单元测试全过（新增 V024LogicTest 6 个：拖动阈值/代理开关
+深蓝对比度/图标尺寸/添加到主页去重/扫码四协议/本地分组展开持久化）；
+sing-box check 6 份真实生成配置（直连/分流/全局/自动/双开/接管）
+全过；verify-apk 通过（2 dex 连续、应用代码唯一、0.2.4/label=f、
+缺类检查 defined=19168、关键字符串含添加到主页/扫码导入节点/本地节点）。
+真机未验证：vpn 拖动不误断开与长按断开手感、扫码导入真机取景、
+添加到主页后 favicon 显示、本地分组折叠观感。
+
+## v0.2.3 深色重做 + 主页节点信息 + 耗电优化
+
+- 深色根因：v0.2.2 applyTheme 在 onCreate 对已按当前模式建好的 View
+  树无条件遍历换色，且按颜色值反推角色——白色既是浅色背景又是深色
+  文字、黑色既是浅色文字又是深色背景、E5E5EA 既是浅色分隔线又是
+  深色图标色，映射不幂等，一跑就翻转（真机截图：浅色下地址/搜索框
+  黑底、深色下白底、设置行标题隐形只剩值、底部图标近隐形；日志/
+  错误页文字从未设色，深色下黑字黑底）。重做为显式角色注册表
+  （V023Logic ROLE_* + WeakHashMap）：View 建时登记背景/渐变/文字/
+  输入框/Switch 角色，切换按角色赋当前模式色，重复调用幂等；
+  逐页覆盖主页/设置/代理/标签/下载/日志/错误/对话框输入框。
+  浅色恢复白底黑字+浅灰输入框，深色黑底白字+深灰输入框，
+  对比度单测断言（正文≥7:1、次要/图标/强调≥3:1）。
+- vpn 悬浮图标改小长方形 52×30dp 圆角 8（内含 vpn 三字母，
+  拖动/点按进代理页/长按断开不变，定位按实际尺寸算）。
+- 多标签方块数字去掉，改回原小正方形。
+- 主页代理行去掉开关：只显示当前连接节点信息（浏览器开显示浏览器
+  侧节点、只开系统显示系统侧、都关显示「未连接 · 节点名」）+ 延迟
+  （点数字重测），整行点按进代理页。
+- 耗电优化：①系统代理被顶掉轮询 1.5s→5s 且只在前台跑
+  （onPause 停、onResume 恢复）；②历史记录落盘去抖 3s（页面多次
+  location/title 变化合并一次写 browser.json，onPause 刷掉）；
+  ③后台标签冻结（GeckoSession.setActive 只有当前标签/媒体播放中
+  为 true，切标签/进后台同步，媒体后台播放不受影响）；
+  ④内核日志本已 warn 级且每次启动删旧 box.log，保持不变。
+  fail-closed/双开关接管/订阅 24h 检查（仅启动时）不变。
+
+验证：50 单元测试全过（新增 V023LogicTest 4 个：双模式对比度/
+浅色恢复/主页节点信息/耗电参数）；sing-box check 6 份真实生成配置
+（直连/分流/全局/自动/双开/接管）全过；verify-apk 通过（2 dex
+连续、应用代码唯一、0.2.3/label=f、缺类检查 defined=19166、
+关键字符串含 0.2.3/未连接/vpn/深色模式）。真机未验证：深浅两模式
+各页观感、vpn 长方形手感、后台标签冻结后切回恢复、耗电实际降幅。
+
+## v0.2.2 深色模式 + 下载/图标/日志修复
+
+- 深色模式：设置「浏览」区开关（开/关，复用 darkTheme 字段持久化，
+  不跟随系统）。界面调色板动态切换（已有 View 遍历换色、对话框深色
+  主题、状态/导航栏配色），网页经 Gecko preferredColorScheme
+  （runtime 创建时写入 + 切换时 setPreferredColorScheme）即时生效。
+- 下载取消/删除：列表点按/长按菜单——进行中可取消（DownloadManager
+  关 socket + external response 流关流、删临时文件、通知取消、记录标
+  已取消不误报失败），任何状态可删除（先取消再删记录+本地文件+通知，
+  已删 id 防下载线程回写复活）。
+- 主页收藏网站图标：快捷方式自动抓 favicon（经 appRoute 内核
+  fail-closed 不直连，首页 icon 声明优先 + /favicon.ico 兜底），
+  内存+磁盘缓存（files/favicon/），失败 30 分钟退避、首字母占位；
+  已有快捷方式刷新主页时补抓。注：.ico 格式 Android 解不了时退占位。
+- VPN 悬浮图标改小写 vpn 三字母（拖动/点按进代理页/长按断开不变）。
+- 代理界面功能区之间加灰条：模式/国内国外/节点列表/重连内核之间、
+  订阅列表与添加之间、底部开关行上方。
+- 软件图标蓝地球再改小（半径 27→21，白底不变，自适应矢量+各密度
+  PNG 重生，提取目检）。
+- 日志清除修复：原按钮只清崩溃日志，改「清除日志」清 App 日志+
+  崩溃日志+内核 box.log（截断），界面立即刷新。
+- 多标签小正方形内显示标签数量数字（99+ 上限），增删标签实时更新。
+
+验证：46 单元测试全过（新增 V022LogicTest 4 个：标签数/下载判定/
+favicon 退避/调色板映射）；sing-box check 6 份真实生成配置
+（直连/分流/全局/自动/双开/接管）全过；verify-apk 通过（2 dex
+连续、应用代码唯一、0.2.2/label=f、缺类检查 defined=19167、
+关键字符串含深色模式/清除日志/取消下载/vpn）。真机未验证：深色下
+各页观感与网页深色、下载取消实际停流、favicon 实抓、桌面图标刷新。
+
+## v0.2.1 翻译修复 + 节点编辑
+
+- 翻译不能用根因：扩展 manifest 缺 `geckoViewAddons` 权限。GeckoView
+  文档明确 native messaging（connectNative/sendNativeMessage）只有带
+  该权限才可用，v0.2.0 只写了 nativeMessaging，background 的
+  connectNative 永远连不上，桥从未就绪（广告拦截同样没生效）。
+  修复：manifest 加 geckoViewAddons、version 1.0→1.1（覆盖安装靠
+  version 变化更新扩展）；桥加定位日志（安装 id/version/enabled、
+  native port 连通、content 注册、extract 转发/提取段数、填回段数），
+  点「译」时桥未就绪会重试安装；失败仍不弹窗只记日志。
+- 重连内核加成功/失败 toast（用户明确要求）。
+- 代理页去掉导入/剪贴板提示文字：右上角改为「+」菜单
+  （导入节点/从剪贴板导入），空节点/订阅自动更新提示行删除。
+- 底部栏主页图标 24→19、多标签图标 17→14，改小一号。
+- 软件图标改白底蓝色小地球（自适应矢量+各密度 PNG，提取目检）。
+- 节点查看/编辑/保存：节点行右侧「›」或长按菜单进节点详情，
+  名称/服务器/端口/UUID或密码/SNI/传输/路径/Host/Flow 等按协议
+  拆表单，保存重新生成 outbound 并持久化、自动重建内核生效；
+  底部分享链接可复制，改链接保存按新链接重新解析（保留 id/订阅来源）。
+
+验证：42 单元测试全过（新增 V021LogicTest 5 个：manifest 权限/
+version、VLESS-WS/Hy2/WG 编辑往返、改链接重解析、端口校验）；
+sing-box check 6 份真实配置（含编辑后节点）全过；verify-apk 通过
+（2 dex 连续、应用代码唯一、0.2.1/label=f、缺类检查
+defined=19161、扩展 geckoViewAddons+version 已 bump、关键字符串）。
+真机未验证：翻译实际提取/填回、广告拦截实拦、节点编辑保存后
+连接、桌面图标刷新。
+
+## v0.2.0 z 功能搬运版
+
+迪迦真机确认 muse.ai/iCloud 在 f 里可打开后，决定把 z 功能搬到火狐版主用 f。
+本版一版齐（逻辑层 17 个文件从 z 移植改包名，界面纯 Java 手工 View 重写）：
+
+- 界面：主页（居中搜索、快捷方式默认 Google 可编辑、书签二级入口、代理图标行
+  +generate_204 延迟点数字重测、扫码）、底部 6 纯图标（后退/前进/主页/小方块
+  标签/+/设置）、标签页贴底从下往上排、Via 式设置列表、白底 Safari 淡蓝、
+  边缘手势返回/前进（淡蓝箭头提示）、地址栏建议、星标收藏、页面菜单。
+- 代理页：底部三页（系统/浏览器/订阅，记住上次页）、开关在底部三按键上方、
+  模式横排、国内/国外折叠、节点纯列表（订阅节点分组展开点选、来源标注）、
+  订阅添加/更新/24h 自动更新（开关关只停自动更新，节点保留可选）、
+  浏览器页延迟、VPN 悬浮图标可拖贴边（点按进代理页/长按断开双开关）。
+- 书签/历史：添加/编辑/删除、主页书签二级菜单、历史记录、地址栏建议、
+  标签持久化恢复、最近关闭。
+- 翻译：整页翻译+悬浮「译」键可拖贴边（点按翻译/切回、长按一直翻译/隐藏）、
+  一直翻译名单（设置二级菜单可取消）、缓存落盘/去重/可见区优先/分批渐进填回/
+  退避/通道冷却（clients5→gtx→MyMemory，同 z），失败不弹窗只记日志。
+  经内置扩展桥（assets/diga-bridge，nativeMessaging）提取/填回文本。
+- 下载：external response 流式落盘+长按下载经 ProxyHttp 走内核，下载列表与
+  通知栏实时网速/剩余时间；长按链接菜单（新标签/无痕/复制/分享/二维码/下载）、
+  保存图片、文件上传（PromptDelegate）、扫码（CameraX+MLKit 相机+相册）。
+- 广告拦截：内置扩展 webRequestBlocking 按域名集合拦子资源（不拦主框架）+
+  Gecko 跟踪保护，规则更新（StevenBlack，经内核拉取）、本站放行/取消；
+  浏览器标识五预设（Gecko UA override，安卓=引擎默认）；视频全屏沉浸隐藏
+  系统栏+后台播放前台服务通知控制（MediaSession，suspendMediaWhenInactive 关）；
+  无痕标签（Gecko private session）、查找页内、分享、清除浏览数据
+  （StorageController）、外部链接 VIEW 打开。
+- 保持：双开关接管、四协议、fail-closed（App 自发请求统一走
+  Socks(mixedPort)，内核挂了失败不直连）、崩溃日志/错误页、insets 修复、日志页。
+
+限制/待真机验证：扩展桥 webRequestBlocking 与 nativeMessaging 在 GeckoView
+内置扩展中的实际生效、翻译提取/填回、扫码相机、视频息屏播放（vivo 后台策略）、
+边缘手势与系统手势冲突、订阅真机拉取。深色模式/文字缩放未搬（设置无此项）。
+
+验证：37 单元测试全过（6 旧+31 新 V020LogicTest）；sing-box check 6 份
+真实生成配置（直连/分流/全局/自动/双开/接管）全过；verify-apk 通过
+（2 dex 连续、应用代码唯一、0.2.0/label=f、缺类检查 defined=19150、
+扩展桥 assets 在包、关键字符串在 dex）。包约 126MB（+CameraX/MLKit）。
+
+
+## v0.1.2 状态栏/导航栏重叠修复
+
+targetSdk 36 在 Android 15+ 强制 edge-to-edge，v0.1.1 根布局没处理
+insets，真机上地址栏与状态栏、底部栏与系统导航栏重叠。修复同 z 的
+statusBarsPadding/navigationBarsPadding 手感：MainActivity 根布局
+setDecorFitsSystemWindows(false)（旧系统用 LAYOUT_FULLSCREEN/
+HIDE_NAVIGATION 标志），OnApplyWindowInsetsListener 把 systemBars +
+displayCutout insets 转成根 padding，浏览器/代理/日志/错误页与
+GeckoView 一并内缩；手势/三键导航按系统给的底部 insets 走，横屏
+侧边导航栏/刘海走左右 padding；键盘弹出时底部取 max(导航栏, IME)。
+真机确认 muse.ai/iCloud 在 f 里可打开（z 黑屏的两个站）。
+
+## v0.1.1 闪退修复（v0.1.0 打开即闪退根因）
+
+手工打包依赖选错 KMP 变体：`androidx.collection:collection` 与
+`androidx.lifecycle:lifecycle-common` 本体是空壳元数据包，真类在
+`collection-jvm` / `lifecycle-common-jvm` 里。v0.1.0 的 dex 里没有
+ArrayMap、Lifecycle、LifecycleOwner 等类，androidx.startup 的
+InitializationProvider 在 Application.onCreate 之前初始化
+ProcessLifecycleInitializer 时 NoClassDefFoundError，界面还没出来就闪退，
+且崩溃处理器装在 onCreate 里根本来不及记录。另漏了 media3 运行时依赖
+guava（ImmutableList 等）。
+
+修复：依赖换 -jvm 变体 + 补 guava/failureaccess（去掉与 guava 重复的
+listenablefuture 空壳）；manifest-merger 真正跑通（去掉 manifest 里
+uses-sdk、传 MIN/TARGET_SDK_VERSION、merger classpath 补 gson），
+${applicationId} 占位符已替换、appComponentFactory 已合并；
+崩溃日志改在 attachBaseContext 安装（provider 崩溃也能记），日志页最上面
+展示上次崩溃堆栈 crash.log（可复制/清除）；Gecko 初始化 catch Throwable，
+失败显示错误页（重试/看日志/复制错误）不闪退。
+verify-apk.sh 新增 dex 缺类检查（引用未定义类 + 启动关键类），防再犯。
+
+GeckoView 引擎 + sing-box 双开关，与 z（com.diga.browser）共存。
+包名 com.diga.gecko，应用名 f，交付文件 ~/workspace/火狐.apk，
+同 z 签名密钥，仅 arm64。
+
+## 引擎与代理机制
+
+- GeckoView 162.0.20261204170453（Mozilla Maven 官方 AAR，arm64-v8a），
+  sing-box libbox 复用 z（v1.14.8）。
+- Gecko 代理走配置文件 prefs（geckoview-config.yaml，runtime 创建前写入）：
+  network.proxy.type=1、socks=127.0.0.1、socks_port=固定随机端口
+  （首次生成后持久化）、socks_version=5、socks_remote_dns=true
+  （域名交 sing-box/节点解析）、no_proxies_on 为空；
+  media.peerconnection.enabled=false 防 WebRTC 绕过代理。
+- 内核常驻固定端口：浏览器开关关 -> 浏览器入口 direct 出站；
+  开 -> 浏览器侧节点/模式；只开系统 -> 浏览器入口按系统侧选择接管
+  （同 z v0.4.1）；双开 -> 浏览器走浏览器侧、其他 App 走系统 TUN。
+  切换开关/节点/模式只重建 sing-box 配置，Gecko runtime 不重启，
+  代理 prefs 不变所以立即对新连接生效。
+- fail-closed：内核重建失败时固定端口无人监听，Gecko 连接失败，
+  不会直连泄露；代理页「重连内核」可重试。首屏先起内核再建 Gecko。
+- 四协议（VLESS/Hysteria2/VMess/WireGuard）节点解析、ConfigBuilder、
+  双开关/接管、BoxVpnService 复用 z 代码（改包名；ConfigBuilder 新增
+  direct 侧支持，CoreController 新增固定端口参数）。
+
+## 第一版功能（v0.1.x）
+
+地址栏（网址/Google 搜索）、后退/前进/主页/刷新、多标签
+（新建/切换/关闭、新窗口开新标签）、主页 Google、代理页
+（双开关+分流/全局/自动+节点列表，点选节点、长按设国内/国外/删除）、
+节点导入（粘贴/剪贴板，可多行）、日志页（App+内核日志，可复制）。
+
+## 已知限制
+
+- WebRTC 全局关闭（直连时也关）。
+- 内核常驻（直连也走本地 mixed 入口），耗电略高于纯直连。
+- 书签导入未做（同 z 暂缓）。
+
+## 构建
+
+python3 manual-build.py（全手工 aapt2/kotlinc/javac/d8；Gradle daemon
+回环在本机当前不可用，z 工程同样失败；GeckoView 依赖预下载到
+~/toolchain/local-maven）。build.sh 为 Gradle 版备用。
+./run-tests.sh 跑单元测试；./verify-apk.sh 自查交付包。
+
+## 仓库说明
+
+- 本仓库只含源码。`app/libs/libbox.aar`（sing-box 内核，约 115MB）
+  超过 GitHub 单文件上限，未入仓；构建前需自备该文件放到
+  `app/libs/` 下。
+- 启动图标 PNG 与 `app/src/main/assets/ruleset/*.srs` 规则集为
+  二进制文件，未随源码快照入仓；重新构建时需一并补齐。
+- APK 安装包不进仓库，后续通过 GitHub Releases 发布。
