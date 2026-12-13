@@ -92,6 +92,7 @@ import com.diga.gecko.core.V0211Logic;
 import com.diga.gecko.core.V0212Logic;
 import com.diga.gecko.core.V0213Logic;
 import com.diga.gecko.core.V0214Logic;
+import com.diga.gecko.core.V0215Logic;
 import com.diga.gecko.data.Bookmark;
 import com.diga.gecko.data.BrowserDataLogic;
 import com.diga.gecko.data.BrowserSettings;
@@ -143,7 +144,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 火狐版（zz）v0.2.14：GeckoView 引擎 + sing-box 双开关，z 功能搬运版。
+ * 火狐版（zz）v0.2.15：GeckoView 引擎 + sing-box 双开关，z 功能搬运版。
  * Gecko prefs 静态指向固定本地 mixed 端口（SOCKS5 远程 DNS），内核常驻：
  * 浏览器关=direct、开=浏览器侧节点、只开系统=接管系统侧（fail-closed）。
  * 翻译/广告拦截经内置扩展桥（BridgeExtension），App 自发请求统一走
@@ -160,7 +161,7 @@ public class MainActivity extends Activity {
     private static final int REQ_CAMERA = 45;
     private static final int REQ_WALLPAPER = 46;
     private static final String HOME = "https://www.google.com/";
-    private static final String VERSION = "0.2.14";
+    private static final String VERSION = "0.2.15";
 
     private ProxyManager proxy;
     private BrowserStore browserStore;
@@ -229,6 +230,20 @@ public class MainActivity extends Activity {
     private TextView errorText;
     private EditText addressBar;
     private TextView starButton;
+    // v0.2.15 顶部标签栏 + 地址弹出层 + 全屏壁纸栏样式
+    private LinearLayout topBar;
+    private LinearLayout bottomBar;
+    private HorizontalScrollView tabStripScroll;
+    private LinearLayout tabStrip;
+    private TextView menuButton;
+    private final List<TextView> bottomIcons = new ArrayList<>();
+    private FrameLayout addressOverlay;
+    private TextView securityLabel;
+    private boolean addressOpen = false;
+    private int insetLeftPx = 0;
+    private int insetTopPx = 0;
+    private int insetRightPx = 0;
+    private int insetBottomPx = 0;
     private LinearLayout suggestBox;
     private ProgressBar progress;
     private LinearLayout findBar;
@@ -627,6 +642,13 @@ public class MainActivity extends Activity {
                 }
             }
             v.setPadding(left, top, right, bottom);
+            // v0.2.15：记 insets，壁纸层负 margin 盖住系统栏区，
+            // 内容仍由 padding 让位（不重演 v0.1.2 上下重叠）
+            insetLeftPx = left;
+            insetTopPx = top;
+            insetRightPx = right;
+            insetBottomPx = bottom;
+            applyWallpaperMargins();
             return insets;
         });
         view.requestApplyInsets();
@@ -919,6 +941,7 @@ public class MainActivity extends Activity {
                 if (title != null && !title.isEmpty()) {
                     tab.title = title;
                     if (!tab.incognito) recordHistory(tab);
+                    refreshTabStrip();
                 }
             }
 
@@ -1335,6 +1358,8 @@ public class MainActivity extends Activity {
         // 主页层在 FrameLayout 上层盖住，触摸不落到 GeckoView。
         geckoView.setVisibility(View.INVISIBLE);
         updateFabs();
+        refreshTabStrip();
+        applyChromeStyle();
     }
 
     private void showWeb() {
@@ -1346,14 +1371,22 @@ public class MainActivity extends Activity {
         } catch (Throwable ignored) {
         }
         updateFabs();
+        refreshTabStrip();
+        applyChromeStyle();
     }
 
     private void syncAddressBar() {
         Tab tab = currentTab();
-        if (tab == null) return;
+        if (tab == null || addressBar == null) return;
         if (!addressBar.hasFocus()) {
-            addressBar.setText(tab.home ? "" : tab.url);
+            addressBar.setText(V0215Logic.INSTANCE
+                    .addressInitialText(tab.home, tab.url));
         }
+        if (securityLabel != null) {
+            securityLabel.setText(V0215Logic.INSTANCE
+                    .securityLabel(tab.home, tab.url));
+        }
+        refreshTabStrip();
         boolean marked = BrowserDataLogic.INSTANCE.isBookmarked(bookmarks, tab.url);
         starButton.setText(marked ? "★" : "☆");
         themeText(starButton, marked
@@ -1394,8 +1427,7 @@ public class MainActivity extends Activity {
                 }
             });
         }
-        addressBar.clearFocus();
-        hideSuggestions();
+        hideAddressOverlay();
         syncAddressBar();
         updateFabs();
     }
@@ -1575,6 +1607,7 @@ public class MainActivity extends Activity {
                 : new ArrayList<>(themeSwitches.entrySet())) {
             applySwitchStyle(e.getKey(), e.getValue());
         }
+        applyChromeStyle();
         if (runtime != null) {
             try {
                 runtime.getSettings().setPreferredColorScheme(dark
@@ -1720,54 +1753,51 @@ public class MainActivity extends Activity {
     }
 
     private void buildBrowserPage() {
+        // v0.2.15 壁纸层移到 root 最底层：负 margin 盖住状态栏/
+        // 导航栏区，顶部标签栏与底部栏半透明压在壁纸上；
+        // 网页页/列表页/关壁纸时隐藏，栏回不透明（applyChromeStyle）
+        wallpaperView = new ImageView(this);
+        wallpaperView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        wallpaperView.setVisibility(View.GONE);
+        root.addView(wallpaperView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        wallpaperScrim = new View(this);
+        wallpaperScrim.setBackgroundColor(
+                V0214Logic.INSTANCE.wallpaperScrimColor());
+        wallpaperScrim.setVisibility(View.GONE);
+        root.addView(wallpaperScrim, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        applyWallpaperMargins();
+
         browserPage = new LinearLayout(this);
         browserPage.setOrientation(LinearLayout.VERTICAL);
-        themeBg(browserPage, V023Logic.ROLE_BG);
+        // 不登记 themeBg：底色随壁纸状态在 applyChromeStyle 里切
+        browserPage.setBackgroundColor(bgColor());
 
-        LinearLayout top = new LinearLayout(this);
-        top.setOrientation(LinearLayout.HORIZONTAL);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(dp(6), dp(6), dp(6), dp(2));
-        starButton = new TextView(this);
-        starButton.setText("☆");
-        starButton.setTextSize(20);
-        themeText(starButton, V023Logic.ROLE_MUTED);
-        starButton.setPadding(dp(6), dp(4), dp(2), dp(4));
-        starButton.setOnClickListener(v -> toggleBookmarkCurrent());
-        top.addView(starButton);
-        addressBar = new EditText(this);
-        addressBar.setHint("网址或搜索");
-        themeInput(addressBar);
-        addressBar.setSingleLine(true);
-        addressBar.setTextSize(15);
-        addressBar.setImeOptions(EditorInfo.IME_ACTION_GO);
-        addressBar.setSelectAllOnFocus(true);
-        themeGradientBg(addressBar, V023Logic.ROLE_FIELD, 10);
-        addressBar.setPadding(dp(12), dp(8), dp(12), dp(8));
-        addressBar.setOnEditorActionListener((v, actionId, event) -> {
-            navigate(addressBar.getText().toString());
-            return true;
-        });
-        addressBar.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void afterTextChanged(Editable s) {
-                if (addressBar.hasFocus()) showSuggestions(s.toString());
-            }
-        });
-        addressBar.setOnFocusChangeListener((v, has) -> {
-            if (!has) hideSuggestions();
-        });
-        top.addView(addressBar, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView menu = new TextView(this);
-        menu.setText("⋯");
-        menu.setTextSize(22);
-        themeText(menu, V023Logic.ROLE_ACCENT);
-        menu.setPadding(dp(10), dp(2), dp(8), dp(6));
-        menu.setOnClickListener(v -> showPageMenu());
-        top.addView(menu);
-        browserPage.addView(top);
+        // v0.2.15 顶部标签栏（iPad Safari 式）：横向滑动标签 +
+        // 右侧固定菜单；不再常驻地址栏，点当前标签弹地址输入
+        topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(dp(6), dp(4), dp(2), dp(4));
+        tabStripScroll = new HorizontalScrollView(this);
+        tabStripScroll.setHorizontalScrollBarEnabled(false);
+        tabStrip = new LinearLayout(this);
+        tabStrip.setOrientation(LinearLayout.HORIZONTAL);
+        tabStrip.setGravity(Gravity.CENTER_VERTICAL);
+        tabStripScroll.addView(tabStrip);
+        topBar.addView(tabStripScroll, new LinearLayout.LayoutParams(
+                0, dp(V0215Logic.TAB_BAR_HEIGHT_DP), 1f));
+        menuButton = new TextView(this);
+        menuButton.setText("⋯");
+        menuButton.setTextSize(22);
+        menuButton.setPadding(dp(10), dp(2), dp(8), dp(6));
+        menuButton.setContentDescription("菜单");
+        menuButton.setOnClickListener(v -> showPageMenu());
+        topBar.addView(menuButton);
+        browserPage.addView(topBar);
 
         progress = new ProgressBar(this, null,
                 android.R.attr.progressBarStyleHorizontal);
@@ -1775,12 +1805,6 @@ public class MainActivity extends Activity {
         progress.setVisibility(View.GONE);
         browserPage.addView(progress, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(3)));
-
-        suggestBox = new LinearLayout(this);
-        suggestBox.setOrientation(LinearLayout.VERTICAL);
-        themeBg(suggestBox, V023Logic.ROLE_BG);
-        suggestBox.setVisibility(View.GONE);
-        browserPage.addView(suggestBox);
 
         // 查找栏（默认隐藏）
         findBar = new LinearLayout(this);
@@ -1813,23 +1837,9 @@ public class MainActivity extends Activity {
         contentFrame.addView(geckoView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        // v0.2.14 主页壁纸层：壁纸图 + 深色遮罩在内容之下，
-        // 关壁纸时两层隐藏、主页回到纯白/纯黑（themeBg 底色）
         homePage = new FrameLayout(this);
-        themeBg(homePage, V023Logic.ROLE_BG);
-        wallpaperView = new ImageView(this);
-        wallpaperView.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        wallpaperView.setVisibility(View.GONE);
-        homePage.addView(wallpaperView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
-        wallpaperScrim = new View(this);
-        wallpaperScrim.setBackgroundColor(
-                V0214Logic.INSTANCE.wallpaperScrimColor());
-        wallpaperScrim.setVisibility(View.GONE);
-        homePage.addView(wallpaperScrim, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
+        // 主页底透明：壁纸在 root 层透出；纯色时 browserPage 底色兜底
+        homePage.setBackgroundColor(0x00000000);
         ScrollView homeScroll = new ScrollView(this);
         homeContent = new LinearLayout(this);
         homeContent.setOrientation(LinearLayout.VERTICAL);
@@ -1845,39 +1855,404 @@ public class MainActivity extends Activity {
         browserPage.addView(contentFrame, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // 底部 6 纯图标：后退/前进/主页/标签小方块/+/设置
-        LinearLayout bottom = new LinearLayout(this);
-        bottom.setOrientation(LinearLayout.HORIZONTAL);
-        bottom.setGravity(Gravity.CENTER);
-        bottom.setPadding(0, dp(4), 0, dp(4));
-        bottom.addView(bottomIcon("‹", v -> {
+        // v0.2.15 底部 5 纯图标：后退/前进/主页/+/设置
+        // （多标签图标去掉，标签在顶部标签栏）
+        bottomBar = new LinearLayout(this);
+        bottomBar.setOrientation(LinearLayout.HORIZONTAL);
+        bottomBar.setGravity(Gravity.CENTER);
+        bottomBar.setPadding(0, dp(4), 0, dp(4));
+        bottomBar.addView(bottomIcon("‹", v -> {
             Tab t = currentTab();
             if (t != null && t.canBack && !t.home) t.session.goBack();
         }));
-        bottom.addView(bottomIcon("›", v -> {
+        bottomBar.addView(bottomIcon("›", v -> {
             Tab t = currentTab();
             if (t != null && t.canForward && !t.home) t.session.goForward();
         }));
         TextView homeIcon = bottomIcon("⌂", v -> goHome());
         homeIcon.setTextSize(19);
-        bottom.addView(homeIcon);
-        TextView tabIcon = bottomIcon("▢", v -> showTabsPage());
-        tabIcon.setTextSize(V024Logic.TAB_ICON_TEXT_SIZE);
-        bottom.addView(tabIcon);
-        bottom.addView(bottomIcon("+", v -> newTab(HOME, false, true)));
-        bottom.addView(bottomIcon("⚙", v -> showSettingsPage()));
-        browserPage.addView(bottom);
+        bottomBar.addView(homeIcon);
+        TextView plusIcon = bottomIcon("+", v -> newTab(HOME, false, true));
+        plusIcon.setOnLongClickListener(v -> {
+            newTab(HOME, true, true);
+            return true;
+        });
+        bottomBar.addView(plusIcon);
+        bottomBar.addView(bottomIcon("⚙", v -> showSettingsPage()));
+        browserPage.addView(bottomBar);
 
         root.addView(browserPage, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
+        buildAddressOverlay();
+        refreshTabStrip();
+        applyChromeStyle();
+    }
+
+    /** 壁纸层负 margin：盖住系统栏区，内容仍由 root padding 让位。 */
+    private void applyWallpaperMargins() {
+        if (wallpaperView == null) return;
+        int[] m = V0215Logic.INSTANCE.wallpaperMargins(
+                insetLeftPx, insetTopPx, insetRightPx, insetBottomPx);
+        for (View layer : new View[]{wallpaperView, wallpaperScrim}) {
+            if (layer == null) continue;
+            FrameLayout.LayoutParams lp =
+                    (FrameLayout.LayoutParams) layer.getLayoutParams();
+            if (lp == null) continue;
+            lp.setMargins(m[0], m[1], m[2], m[3]);
+            layer.setLayoutParams(lp);
+        }
+    }
+
+    /** 当前是否半透明栏压壁纸（仅主页壁纸显示时）。 */
+    private boolean chromeTranslucent() {
+        Tab t = currentTab();
+        return V0215Logic.INSTANCE.chromeTranslucent(
+                wallpaperActive(), t != null && t.home,
+                browserPage != null
+                        && browserPage.getVisibility() == View.VISIBLE);
+    }
+
+    /**
+     * 栏样式：主页壁纸时壁纸全屏显示、顶/底栏半透明、白字，
+     * 状态/导航栏透明；否则壁纸隐藏、栏不透明主题色。
+     * 网页页不受壁纸影响。
+     */
+    private void applyChromeStyle() {
+        if (browserPage == null) return;
+        boolean translucent = chromeTranslucent();
+        if (wallpaperView != null) {
+            wallpaperView.setVisibility(
+                    translucent ? View.VISIBLE : View.GONE);
+            wallpaperScrim.setVisibility(
+                    translucent ? View.VISIBLE : View.GONE);
+        }
+        browserPage.setBackgroundColor(
+                translucent ? 0x00000000 : bgColor());
+        int barBg = translucent
+                ? V0215Logic.INSTANCE.chromeGlassColor() : bgColor();
+        if (topBar != null) topBar.setBackgroundColor(barBg);
+        if (bottomBar != null) bottomBar.setBackgroundColor(barBg);
+        int iconColor = translucent
+                ? V0215Logic.INSTANCE.chromeGlassTextColor()
+                : iconColor();
+        for (TextView icon : bottomIcons) {
+            icon.setTextColor(iconColor);
+            if (translucent) {
+                icon.setShadowLayer(dp(2), 0, dp(1), 0x99000000);
+            } else {
+                icon.setShadowLayer(0, 0, 0, 0);
+            }
+        }
+        if (menuButton != null) {
+            menuButton.setTextColor(translucent
+                    ? V0215Logic.INSTANCE.chromeGlassTextColor()
+                    : accentColor());
+        }
+        // 状态/导航栏：壁纸时透明让壁纸透出，图标转浅色
+        getWindow().setStatusBarColor(
+                translucent ? 0x00000000 : bgColor());
+        getWindow().setNavigationBarColor(
+                translucent ? 0x00000000 : bgColor());
+        View decor = getWindow().getDecorView();
+        int flags = decor.getSystemUiVisibility();
+        if (translucent || dark()) {
+            flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        } else {
+            flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        }
+        decor.setSystemUiVisibility(flags);
+        refreshTabStrip();
+    }
+
+    /** 重建顶部标签栏：每标签标题+关闭叉，末尾新建 +。 */
+    private void refreshTabStrip() {
+        if (tabStrip == null) return;
+        boolean translucent = chromeTranslucent();
+        tabStrip.removeAllViews();
+        View activeChip = null;
+        for (int i = 0; i < tabs.size(); i++) {
+            final int index = i;
+            Tab tab = tabs.get(i);
+            boolean active = i == activeTab;
+            String title = V0215Logic.INSTANCE.tabChipTitle(
+                    tab.home, tab.incognito, tab.title, tab.url);
+            LinearLayout chip = new LinearLayout(this);
+            chip.setOrientation(LinearLayout.HORIZONTAL);
+            chip.setGravity(Gravity.CENTER_VERTICAL);
+            chip.setPadding(dp(10), dp(6), dp(4), dp(6));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(V0215Logic.INSTANCE.chipColor(
+                    active, translucent, dark()));
+            bg.setCornerRadius(dp(10));
+            chip.setBackground(bg);
+            TextView label = new TextView(this);
+            label.setText(title);
+            label.setTextSize(13);
+            label.setMaxLines(1);
+            label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            label.setTextColor(V0215Logic.INSTANCE.chipTextColor(
+                    active, translucent, dark()));
+            if (active) label.setTypeface(Typeface.DEFAULT_BOLD);
+            chip.addView(label, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView close = new TextView(this);
+            close.setText("✕");
+            close.setTextSize(12);
+            close.setPadding(dp(6), dp(2), dp(6), dp(2));
+            close.setTextColor(V0215Logic.INSTANCE.chipTextColor(
+                    active, translucent, dark()));
+            close.setContentDescription("关闭标签");
+            close.setOnClickListener(v -> closeTab(index));
+            chip.addView(close);
+            chip.setContentDescription(title);
+            chip.setOnClickListener(v -> {
+                if (V0215Logic.INSTANCE.tabTapAction(index, activeTab)
+                        == V0215Logic.TabTapAction.OPEN_ADDRESS) {
+                    showAddressOverlay();
+                } else {
+                    switchTab(index);
+                }
+            });
+            chip.setOnLongClickListener(v -> {
+                showTabLongPressMenu(index);
+                return true;
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    dp(V0215Logic.INSTANCE.tabChipWidthDp(title.length())),
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(dp(3), 0, dp(3), 0);
+            tabStrip.addView(chip, lp);
+            if (active) activeChip = chip;
+        }
+        TextView plus = new TextView(this);
+        plus.setText("+");
+        plus.setTextSize(20);
+        plus.setGravity(Gravity.CENTER);
+        plus.setPadding(dp(12), dp(4), dp(12), dp(4));
+        plus.setTextColor(translucent
+                ? V0215Logic.INSTANCE.chromeGlassTextColor()
+                : accentColor());
+        plus.setContentDescription("新建标签");
+        plus.setOnClickListener(v -> newTab(HOME, false, true));
+        plus.setOnLongClickListener(v -> {
+            newTab(HOME, true, true);
+            return true;
+        });
+        tabStrip.addView(plus);
+        // 当前标签自动滚入可见区
+        if (activeChip != null && tabStripScroll != null) {
+            final View chip = activeChip;
+            tabStripScroll.post(() -> {
+                int target = V0215Logic.INSTANCE.scrollToReveal(
+                        chip.getLeft(), chip.getWidth(),
+                        tabStripScroll.getWidth(),
+                        tabStripScroll.getScrollX(), dp(8));
+                if (target != tabStripScroll.getScrollX()) {
+                    tabStripScroll.smoothScrollTo(target, 0);
+                }
+            });
+        }
+    }
+
+    /** 标签长按菜单：关闭/复制链接/分享/无痕新标签/最近关闭。 */
+    private void showTabLongPressMenu(int index) {
+        if (index < 0 || index >= tabs.size()) return;
+        Tab tab = tabs.get(index);
+        List<String> items = new ArrayList<>(Arrays.asList(
+                "关闭标签", "复制链接", "分享", "无痕标签"));
+        if (!recentlyClosed.isEmpty()) items.add("最近关闭");
+        dialogBuilder()
+                .setTitle(V0215Logic.INSTANCE.tabChipTitle(
+                        tab.home, tab.incognito, tab.title, tab.url))
+                .setItems(items.toArray(new String[0]), (d, which) -> {
+                    switch (items.get(which)) {
+                        case "关闭标签": closeTab(index); break;
+                        case "复制链接": copyToClipboard(tab.url); break;
+                        case "分享": shareText(tab.url); break;
+                        case "无痕标签": newTab(HOME, true, true); break;
+                        case "最近关闭": showRecentlyClosed(); break;
+                    }
+                })
+                .show();
+    }
+
+    /**
+     * 地址弹出层（v0.2.15）：点当前标签弹出，含收藏星、安全标识、
+     * 地址/搜索输入与历史建议；点空白或返回收起。
+     */
+    private void buildAddressOverlay() {
+        addressOverlay = new FrameLayout(this);
+        addressOverlay.setBackgroundColor(0x66000000);
+        addressOverlay.setVisibility(View.GONE);
+        addressOverlay.setOnClickListener(v -> hideAddressOverlay());
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(bgColor());
+        cardBg.setCornerRadius(dp(14));
+        card.setBackground(cardBg);
+        card.setOnClickListener(v -> { /* 点卡片不收起 */ });
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        starButton = new TextView(this);
+        starButton.setText("☆");
+        starButton.setTextSize(20);
+        starButton.setPadding(dp(6), dp(4), dp(4), dp(4));
+        starButton.setContentDescription("收藏");
+        starButton.setOnClickListener(v -> toggleBookmarkCurrent());
+        row.addView(starButton);
+        addressBar = new EditText(this);
+        addressBar.setHint("网址或搜索");
+        addressBar.setSingleLine(true);
+        addressBar.setTextSize(15);
+        addressBar.setImeOptions(EditorInfo.IME_ACTION_GO);
+        addressBar.setSelectAllOnFocus(true);
+        addressBar.setPadding(dp(12), dp(8), dp(12), dp(8));
+        addressBar.setOnEditorActionListener((v, actionId, event) -> {
+            navigate(addressBar.getText().toString());
+            return true;
+        });
+        addressBar.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) {
+                if (addressOpen && addressBar.hasFocus()) {
+                    showSuggestions(s.toString());
+                }
+            }
+        });
+        row.addView(addressBar, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        card.addView(row);
+        securityLabel = new TextView(this);
+        securityLabel.setTextSize(12);
+        securityLabel.setPadding(dp(10), dp(4), dp(10), 0);
+        card.addView(securityLabel);
+        suggestBox = new LinearLayout(this);
+        suggestBox.setOrientation(LinearLayout.VERTICAL);
+        suggestBox.setVisibility(View.GONE);
+        card.addView(suggestBox);
+        FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
+        cardLp.setMargins(dp(10), dp(52), dp(10), 0);
+        addressOverlay.addView(card, cardLp);
+        root.addView(addressOverlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void showAddressOverlay() {
+        if (addressOverlay == null) return;
+        addressOpen = true;
+        syncAddressBar();
+        // 卡片/输入框按当前主题重赋色（深浅切换后不残留）
+        View card = addressOverlay.getChildAt(0);
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(bgColor());
+        cardBg.setCornerRadius(dp(14));
+        card.setBackground(cardBg);
+        themeInput(addressBar);
+        themeGradientBg(addressBar, V023Logic.ROLE_FIELD, 10);
+        securityLabel.setTextColor(mutedColor());
+        addressOverlay.setVisibility(View.VISIBLE);
+        addressBar.requestFocus();
+        addressBar.selectAll();
+        InputMethodManager imm = (InputMethodManager)
+                getSystemService(INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            imm.showSoftInput(addressBar,
+                    InputMethodManager.SHOW_IMPLICIT);
+        }
+    }
+
+    private void hideAddressOverlay() {
+        addressOpen = false;
+        if (addressOverlay != null) {
+            addressOverlay.setVisibility(View.GONE);
+        }
+        hideSuggestions();
+        if (addressBar != null) {
+            addressBar.clearFocus();
+            InputMethodManager imm = (InputMethodManager)
+                    getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.hideSoftInputFromWindow(
+                        addressBar.getWindowToken(), 0);
+            }
+        }
+    }
+
+    /** 主页壁纸入口菜单（v0.2.15 从设置搬到主页）。 */
+    private void showWallpaperMenu() {
+        boolean enabled = settings.getWallpaperEnabled();
+        boolean custom = V0214Logic.WALLPAPER_MODE_CUSTOM.equals(
+                settings.getWallpaperMode());
+        List<String> items = new ArrayList<>();
+        if (!enabled) {
+            items.add("开启壁纸");
+            items.add("用相册图片当壁纸");
+        } else {
+            items.add("换一张壁纸");
+            items.add("用相册图片当壁纸");
+            if (custom) items.add("恢复每日壁纸");
+            items.add("关闭壁纸");
+        }
+        dialogBuilder()
+                .setTitle("主页壁纸")
+                .setItems(items.toArray(new String[0]), (d, which) -> {
+                    switch (items.get(which)) {
+                        case "开启壁纸":
+                            settings = copySettingsWallpaper(true,
+                                    V0214Logic.WALLPAPER_MODE_BING,
+                                    null, null, null);
+                            saveBrowserData();
+                            refreshWallpaper(false, true);
+                            break;
+                        case "换一张壁纸":
+                            settings = copySettingsWallpaper(null,
+                                    V0214Logic.WALLPAPER_MODE_BING,
+                                    null, null,
+                                    V0214Logic.INSTANCE.nextManualIdx(
+                                            settings
+                                                    .getWallpaperManualIdx()));
+                            saveBrowserData();
+                            refreshWallpaper(true);
+                            break;
+                        case "用相册图片当壁纸":
+                            pickCustomWallpaper();
+                            break;
+                        case "恢复每日壁纸":
+                            settings = copySettingsWallpaper(null,
+                                    V0214Logic.WALLPAPER_MODE_BING,
+                                    "", null, 0);
+                            saveBrowserData();
+                            refreshWallpaper(false, true);
+                            break;
+                        case "关闭壁纸":
+                            settings = copySettingsWallpaper(false, null,
+                                    null, null, null);
+                            saveBrowserData();
+                            refreshWallpaper(false);
+                            break;
+                    }
+                    refreshHome();
+                    applyChromeStyle();
+                })
+                .show();
     }
 
     private TextView bottomIcon(String glyph, View.OnClickListener click) {
         TextView t = new TextView(this);
         t.setText(glyph);
         t.setTextSize(24);
-        themeText(t, V023Logic.ROLE_ICON);
+        t.setTextColor(iconColor());
+        bottomIcons.add(t);
         t.setGravity(Gravity.CENTER);
         t.setOnClickListener(click);
         t.setLayoutParams(new LinearLayout.LayoutParams(
@@ -2046,7 +2421,12 @@ public class MainActivity extends Activity {
                         v -> showProxyPage()),
                 new LinearLayout.LayoutParams(
                         0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        // 与快捷方式 4 列网格对齐的两个空位
+        // v0.2.15 壁纸设置搬到主页（设置页不再重复）
+        entryRow.addView(homeEntryCell("▦", "壁纸",
+                        v -> showWallpaperMenu()),
+                new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        // 与快捷方式 4 列网格对齐的一个空位
         entryRow.addView(new View(this), new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         entryRow.addView(new View(this), new LinearLayout.LayoutParams(
@@ -2812,12 +3192,14 @@ public class MainActivity extends Activity {
     }
 
     private void showPage(View page) {
+        hideAddressOverlay();
         browserPage.setVisibility(page == browserPage ? View.VISIBLE : View.GONE);
         listPage.setVisibility(page == listPage ? View.VISIBLE : View.GONE);
         logPage.setVisibility(page == logPage ? View.VISIBLE : View.GONE);
         if (errorPage != null) {
             errorPage.setVisibility(page == errorPage ? View.VISIBLE : View.GONE);
         }
+        applyChromeStyle();
     }
 
     // ------------------------------------------------------------ 标签页
@@ -3810,42 +4192,6 @@ public class MainActivity extends Activity {
                     }
                     showSettingsPage();
                 });
-        viaSwitchRow("主页壁纸",
-                settings.getWallpaperEnabled()
-                        ? (V0214Logic.WALLPAPER_MODE_CUSTOM.equals(
-                                settings.getWallpaperMode())
-                                ? "自选图片" : "必应每日一图，自动轮换")
-                        : "已关闭，纯色主页",
-                settings.getWallpaperEnabled(), (b, checked) -> {
-                    settings = copySettingsWallpaper(checked, null,
-                            null, null, null);
-                    saveBrowserData();
-                    refreshWallpaper(false);
-                    showSettingsPage();
-                });
-        if (settings.getWallpaperEnabled()) {
-            viaRow("换一张壁纸", "必应前几天的图轮换", null, v -> {
-                settings = copySettingsWallpaper(null,
-                        V0214Logic.WALLPAPER_MODE_BING, null, null,
-                        V0214Logic.INSTANCE.nextManualIdx(
-                                settings.getWallpaperManualIdx()));
-                saveBrowserData();
-                refreshWallpaper(true);
-            });
-            viaRow("用相册图片当壁纸", null, null,
-                    v -> pickCustomWallpaper());
-            if (V0214Logic.WALLPAPER_MODE_CUSTOM.equals(
-                    settings.getWallpaperMode())) {
-                viaRow("恢复每日壁纸", "必应每日一图", null, v -> {
-                    settings = copySettingsWallpaper(null,
-                            V0214Logic.WALLPAPER_MODE_BING, "",
-                            null, 0);
-                    saveBrowserData();
-                    refreshWallpaper(false);
-                    showSettingsPage();
-                });
-            }
-        }
         viaRow("文字大小", "全局比例，未单独设置的网站用这个",
                 V025Logic.INSTANCE.textZoomLabel(settings.getTextZoom()),
                 v -> showTextZoomDialog(null));
@@ -5258,24 +5604,16 @@ public class MainActivity extends Activity {
         if (!settings.getWallpaperEnabled()) {
             wallpaperBitmap = null;
             wallpaperView.setImageBitmap(null);
-            wallpaperView.setVisibility(View.GONE);
-            wallpaperScrim.setVisibility(View.GONE);
-            refreshHome();
-            return;
-        }
-        File file = currentWallpaperFile();
-        Bitmap bmp = file != null ? decodeWallpaper(file) : null;
-        wallpaperBitmap = bmp;
-        if (bmp != null) {
-            wallpaperView.setImageBitmap(bmp);
-            wallpaperView.setVisibility(View.VISIBLE);
-            wallpaperScrim.setVisibility(View.VISIBLE);
         } else {
-            // 还没拉到图：纯色主页，不白屏
-            wallpaperView.setVisibility(View.GONE);
-            wallpaperScrim.setVisibility(View.GONE);
+            File file = currentWallpaperFile();
+            Bitmap bmp = file != null ? decodeWallpaper(file) : null;
+            wallpaperBitmap = bmp;
+            // 还没拉到图：纯色主页，不白屏（显隐由 applyChromeStyle 管，
+            // 仅主页显示，网页页/列表页不透壁纸）
+            wallpaperView.setImageBitmap(bmp);
         }
         refreshHome();
+        applyChromeStyle();
     }
 
     /**
@@ -5285,15 +5623,33 @@ public class MainActivity extends Activity {
      * [forceIdx] >=0 为手动换一张（取往前第 idx 天的图）。
      */
     private void refreshWallpaper(boolean manual) {
+        refreshWallpaper(manual, manual);
+    }
+
+    /**
+     * [notifyUser] 手动操作给明确提示（成功「壁纸已更换」/失败
+     * 「壁纸更换失败」保留上一张）；每日自动轮换不弹窗只记日志。
+     */
+    private void refreshWallpaper(boolean manual, boolean notifyUser) {
         applyWallpaperToHome();
-        if (wallpaperFetchBusy) return;
+        if (wallpaperFetchBusy) {
+            if (notifyUser) toast("壁纸正在更换，稍等一下");
+            return;
+        }
         boolean due = manual
                 ? settings.getWallpaperEnabled()
                 : V0214Logic.INSTANCE.shouldFetchWallpaper(
                         settings.getWallpaperEnabled(),
                         settings.getWallpaperMode(),
                         settings.getWallpaperAttemptDate(), todayYmd());
-        if (!due) return;
+        if (!due) {
+            // 已是最新/自选模式：手动操作也给明确结果
+            String msg = V0215Logic.INSTANCE.wallpaperToast(
+                    notifyUser, wallpaperBitmap != null,
+                    wallpaperBitmap != null ? null : "还没有壁纸图");
+            if (msg != null) toast(msg);
+            return;
+        }
         int idx = manual ? settings.getWallpaperManualIdx() : 0;
         wallpaperFetchBusy = true;
         new Thread(() -> {
@@ -5331,6 +5687,9 @@ public class MainActivity extends Activity {
                     applyWallpaperToHome();
                     log("[wallpaper] 已更新 " + out.getName()
                             + " " + bytes.length + "B");
+                    String msg = V0215Logic.INSTANCE.wallpaperToast(
+                            notifyUser, true, null);
+                    if (msg != null) toast(msg);
                 });
             } catch (Throwable e) {
                 log("[wallpaper] 拉取失败，沿用旧图: "
@@ -5340,7 +5699,12 @@ public class MainActivity extends Activity {
                     settings = copySettingsWallpaper(null, null,
                             today, null, null);
                     saveBrowserData();
-                    if (manual) toast("壁纸拉取失败，稍后再试");
+                    String msg = V0215Logic.INSTANCE.wallpaperToast(
+                            notifyUser, false,
+                            e.getMessage() != null
+                                    && e.getMessage().contains("无图片")
+                                    ? "壁纸接口无图片" : "网络问题");
+                    if (msg != null) toast(msg);
                 });
             } finally {
                 wallpaperFetchBusy = false;
@@ -5382,7 +5746,8 @@ public class MainActivity extends Activity {
                     Intent.createChooser(intent, "选择壁纸图片"),
                     REQ_WALLPAPER);
         } catch (Exception e) {
-            toast("打不开图片选择器");
+            toast(V0215Logic.INSTANCE.wallpaperToast(
+                    true, false, "打不开图片选择器"));
         }
     }
 
@@ -5390,6 +5755,9 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             try {
                 File out = wallpaperCustomFile();
+                // 先写临时文件，成功才替换，失败保留上一张自选壁纸
+                File tmp = new File(out.getParentFile(),
+                        out.getName() + ".tmp");
                 File parent = out.getParentFile();
                 if (parent != null && !parent.exists()) {
                     parent.mkdirs();
@@ -5397,15 +5765,19 @@ public class MainActivity extends Activity {
                 long bytes;
                 try (InputStream in = getContentResolver()
                         .openInputStream(uri);
-                     OutputStream os = new FileOutputStream(out)) {
+                     OutputStream os = new FileOutputStream(tmp)) {
                     if (in == null) {
                         throw new java.io.IOException("打不开图片");
                     }
                     bytes = V0213Logic.INSTANCE.copyStream(in, os);
                 }
-                if (bytes <= 0 || decodeWallpaper(out) == null) {
-                    out.delete();
+                if (bytes <= 0 || decodeWallpaper(tmp) == null) {
+                    tmp.delete();
                     throw new java.io.IOException("这张图读不了");
+                }
+                if (!tmp.renameTo(out)) {
+                    tmp.delete();
+                    throw new java.io.IOException("保存壁纸失败");
                 }
                 handler.post(() -> {
                     settings = copySettingsWallpaper(true,
@@ -5413,14 +5785,16 @@ public class MainActivity extends Activity {
                             null, null, null);
                     saveBrowserData();
                     applyWallpaperToHome();
-                    toast("壁纸已换成自选图片");
+                    toast(V0215Logic.INSTANCE.wallpaperToast(
+                            true, true, null));
                     if ("settings".equals(currentListKind)) {
                         showSettingsPage();
                     }
                 });
             } catch (Throwable e) {
                 log("[wallpaper] 自选壁纸失败: " + e.getMessage());
-                handler.post(() -> toast("壁纸设置失败，换一张图再试"));
+                handler.post(() -> toast(V0215Logic.INSTANCE
+                        .wallpaperToast(true, false, e.getMessage())));
             }
         }, "wallpaper-custom").start();
     }
@@ -5872,6 +6246,10 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (V0215Logic.INSTANCE.backClosesAddress(addressOpen)) {
+            hideAddressOverlay();
+            return;
+        }
         if (fullscreen) {
             setFullscreen(false);
             Tab t = currentTab();
