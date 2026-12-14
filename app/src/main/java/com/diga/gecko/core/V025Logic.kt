@@ -18,9 +18,9 @@ import kotlin.math.abs
  */
 object V025Logic {
 
-    /** 所有开关开启颜色（深蓝，与 v0.2.4 代理开关一致）。 */
+    /** 所有开关开启颜色（v0.2.28 起统一实心蓝，见 V0228Logic）。 */
     fun switchOnColor(dark: Boolean): Int =
-        if (dark) 0xFF0066E0.toInt() else 0xFF005FCC.toInt()
+        V0228Logic.blueSwitchOnColor(dark)
 
     /** 开关关闭轨道灰：浅色中灰、深色深灰，与背景/开启蓝都可辨。 */
     fun switchOffColor(dark: Boolean): Int =
@@ -43,9 +43,10 @@ object V025Logic {
     fun connectionFabText(connected: Boolean): String =
         if (connected) "已连接" else "未连接"
 
-    /** 连接悬浮键底色：已连接绿、未连接灰（白字都可读）。 */
+    /** 连接悬浮键底色：已连接蓝（同开关蓝）、未连接灰（白字都可读）。 */
     fun connectionFabColor(connected: Boolean): Int =
-        if (connected) 0xFF34C759.toInt() else 0xFF636366.toInt()
+        if (connected) V0228Logic.blueSwitchOnColor(false)
+        else 0xFF636366.toInt()
 
     /** 三个汉字小长方形尺寸（dp），比 vpn 三字母的 52 更宽。 */
     const val CONNECTION_FAB_WIDTH_DP = 64

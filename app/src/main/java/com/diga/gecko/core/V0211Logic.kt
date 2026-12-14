@@ -37,15 +37,15 @@ object V0211Logic {
     /** 代理开关放大倍数（相对系统默认 Switch 尺寸）。 */
     const val PROXY_SWITCH_SCALE = 1.3f
 
-    /** 代理开关开启颜色（红色，v0.2.11 用户要求；只代理页三开关）。 */
+    /** 代理开关开启颜色（v0.2.28 起全 App 统一实心蓝）。 */
     fun proxySwitchOnColor(dark: Boolean): Int =
-        if (dark) 0xFFFF453A.toInt() else 0xFFD70015.toInt()
+        V0228Logic.blueSwitchOnColor(dark)
 
     /** 代理开关关闭轨道灰（同普通开关，可辨）。 */
     fun proxySwitchOffColor(dark: Boolean): Int =
         V026Logic.switchOffColor(dark)
 
-    /** 普通（设置）开关开启仍绿色，不受代理开关改红影响。 */
+    /** 普通（设置）开关开启色（v0.2.28 起与代理开关同为实心蓝）。 */
     fun normalSwitchOnColor(dark: Boolean): Int =
         V026Logic.switchOnColor(dark)
 

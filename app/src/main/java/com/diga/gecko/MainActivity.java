@@ -68,7 +68,7 @@ import com.diga.gecko.core.DownloadSpeedLogic;
 import com.diga.gecko.core.ProxyHttp;
 import com.diga.gecko.core.ProxyManager;
 import com.diga.gecko.core.ProxyRoute;
-import com.diga.gecko.core.ProxyScope;
+import com.diga.gecko.core.SideSelection;
 import com.diga.gecko.core.ProxySide;
 import com.diga.gecko.core.QrContent;
 import com.diga.gecko.core.QrContentLogic;
@@ -100,7 +100,7 @@ import com.diga.gecko.core.V0218Logic;
 import com.diga.gecko.core.V0220Logic;
 import com.diga.gecko.core.V0221Logic;
 import com.diga.gecko.core.V0226Logic;
-import com.diga.gecko.core.V0227Logic;
+import com.diga.gecko.core.V0228Logic;
 import io.nekohasekai.libbox.Libbox;
 import com.diga.gecko.core.CoreController;
 import com.diga.gecko.data.Bookmark;
@@ -182,7 +182,7 @@ public class MainActivity extends Activity {
     static final String GITHUB_RELEASES_URL =
             "https://github.com/omgzoidberg-cell/zz/releases";
     private static final String HOME = "https://www.google.com/";
-    private static final String VERSION = "0.2.27";
+    private static final String VERSION = "0.2.28";
 
     private ProxyManager proxy;
     private BrowserStore browserStore;
@@ -306,10 +306,15 @@ public class MainActivity extends Activity {
     private boolean qrForNodeImport = false;
     // 自动/链式校验失败时强制展开国内/国外双选行让用户先选
     private boolean proxyAutoRowsForced = false; // 代理页扫码导入节点（v0.2.4）
-    // v0.2.27 双开等 VPN 授权：授权成功开双开，拒绝回弹不假开
-    private boolean pendingDualEnable = false;
+    // v0.2.28 系统侧等 VPN 授权：授权成功才开系统侧，
+    // 拒绝回弹不假开、浏览器侧保持原样
+    private boolean pendingSystemEnable = false;
+    // v0.2.28 代理页当前编辑侧（浏览器/系统两段切换），
+    // 下方模式/国内/国外/链式/节点列表都作用于该侧；
+    // null 表示还没进过代理页，首次按开关状态选默认侧
+    private ProxySide proxyEditSide = null;
     private final Set<String> expandedKeys = new HashSet<>();
-    // 延迟：v0.2.20 单范围只测当前生效侧，两份状态按侧保留兼容测速路径
+    // 延迟：两侧各测各的（分侧出站 tag），两份状态按侧保留
     private Long browserLatencyMs = null;
     private boolean browserLatencyBusy = false;
     private Long systemLatencyMs = null;
@@ -1981,13 +1986,13 @@ public class MainActivity extends Activity {
         applySwitchStyle(sw, V0212Logic.SWITCH_NORMAL);
     }
 
-    /** 代理页底部三开关：与链式同尺寸、开启实心红色（v0.2.13 改小）。 */
+    /** 代理开关：开启实心蓝（v0.2.28 全 App 统一），正常尺寸。 */
     private void themeProxySwitch(Switch sw) {
         themeSwitches.put(sw, V0212Logic.SWITCH_PROXY);
         applySwitchStyle(sw, V0212Logic.SWITCH_PROXY);
     }
 
-    /** 链式代理开关：同属代理页，开启实心红色，正常尺寸。 */
+    /** 链式代理开关：开启实心蓝（v0.2.28），正常尺寸。 */
     private void themeChainSwitch(Switch sw) {
         themeSwitches.put(sw, V0212Logic.SWITCH_CHAIN);
         applySwitchStyle(sw, V0212Logic.SWITCH_CHAIN);
@@ -1996,7 +2001,8 @@ public class MainActivity extends Activity {
     /**
      * v0.2.12 开关实心轨道：自绘 GradientDrawable 实心填充，
      * 不再给系统半透明轨道染色（染色叠白底泛白成淡粉/淡绿，
-     * 是 v0.2.11 截图反馈的根因）。开=实心红/绿，关=实心灰，
+     * 是 v0.2.11 截图反馈的根因）。开=实心蓝（v0.2.28 全
+     * App 统一），关=实心灰，
      * 圆钮白色带描边+投影，深浅模式都实心可辨。颜色与几何
      * 单一事实源在 V0212Logic，像素断言测试共用同一组数值。
      */
@@ -2226,6 +2232,8 @@ public class MainActivity extends Activity {
         Switch sw = new Switch(this);
         if (switchKind == V0212Logic.SWITCH_CHAIN) {
             themeChainSwitch(sw);
+        } else if (switchKind == V0212Logic.SWITCH_PROXY) {
+            themeProxySwitch(sw);
         } else {
             themeSwitch(sw);
         }
@@ -2764,12 +2772,13 @@ public class MainActivity extends Activity {
                         v -> showBookmarksPage()),
                 new LinearLayout.LayoutParams(
                         0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        // 代理入口只显示「代理」，开/关靠图标颜色区分
-        entryRow.addView(homeEntryCell("⛨",
-                        V0220Logic.INSTANCE.homeProxyStatus(proxy.getScope()),
-                        V0227Logic.INSTANCE.homeProxyIconColor(
-                                proxy.getScope(), proxy.getDualEnabled(),
-                                dark()),
+        // 代理入口只显示「代理」，任一侧开图标蓝、都关灰；
+        // 点按进代理页（主页入口本身不是开关，不直接开/关
+        // 任一侧，避免误触系统 VPN；两侧开关在代理页顶部）
+        entryRow.addView(homeEntryCell("⛨", "代理",
+                        V0228Logic.INSTANCE.homeProxyIconColor(
+                                proxy.getBrowserEnabled(),
+                                proxy.getSystemEnabled(), dark()),
                         v -> showProxyPage()),
                 new LinearLayout.LayoutParams(
                         0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -3287,11 +3296,12 @@ public class MainActivity extends Activity {
         attachDrag(translateFab, true, this::toggleTranslate,
                 this::showTranslateMenu);
         attachDrag(vpnFab, false, this::showProxyPage, () -> {
-            // 长按断开代理（v0.2.27 双开一起断）；未连接时长按不做事
+            // 长按断开代理（两侧一起关，选择保留）；
+            // 未连接时长按不做事
             if (!proxy.isProxyOn()) {
                 return;
             }
-            applyScope(ProxyScope.OFF);
+            applyAllOff();
             updateFabs();
             refreshHome();
             toast("代理已断开");
@@ -4210,22 +4220,15 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------ 代理页
 
     /**
-     * v0.2.20 混合式代理页（小火箭 + v2rayNG 混合，方案三）：
-     * 顶部状态卡单总开关 + 当前节点 + 延迟，范围三段选
-     * （关 / 仅浏览器 / 全局系统），模式一行，链式一行小开关，
-     * 订阅入口行，节点列表占主体。底部三开关与三页切换去掉。
+     * v0.2.28 代理页：浏览器/系统两侧独立（各选各的节点、
+     * 模式、链式，可同时开也可单独开）。顶部状态卡总览
+     * （哪边开着、各自节点/模式），下面浏览器、系统各一行
+     * 醒目开关（带本侧延迟），再用「浏览器 / 系统」两段
+     * 切换当前编辑侧，下方模式/国内/国外/链式/订阅/本地
+     * 节点都作用于当前侧。标题旁不再有双开小开关。
      */
     private void showProxyPage() {
         openListPage("proxy", "代理");
-        // v0.2.27 标题「代理」旁小开关：双开（浏览器+系统同时
-        // 开，共用同一套节点/模式/链式）；关回落开双开前单范围
-        Switch dualSwitch = new Switch(this);
-        themeProxySwitch(dualSwitch);
-        dualSwitch.setContentDescription("双开浏览器和系统代理");
-        dualSwitch.setChecked(proxy.getDualEnabled());
-        dualSwitch.setOnCheckedChangeListener(
-                (b, checked) -> applyDual(checked));
-        listHeader.addView(dualSwitch);
         listHeader.addView(textButton("+", v ->
                 dialogBuilder()
                         .setItems(new String[]{"导入节点", "从剪贴板导入",
@@ -4236,18 +4239,32 @@ public class MainActivity extends Activity {
                                     else startQrScanForNode();
                                 })
                         .show()));
+        if (proxyEditSide == null) {
+            // 首次进代理页默认编辑开着的那侧（只开系统看
+            // 系统侧，其余看浏览器侧），之后记住上次编辑侧
+            proxyEditSide = !proxy.getBrowserEnabled()
+                    && proxy.getSystemEnabled()
+                    ? ProxySide.SYSTEM : ProxySide.BROWSER;
+        }
         buildStatusCard();
-        buildScopeSegments();
+        buildSideSwitchRow(ProxySide.BROWSER);
+        buildSideSwitchRow(ProxySide.SYSTEM);
+        buildEditSideSegments();
         buildProxyBody();
-        // 进代理页自动测当前范围延迟（过期/从未测才测）
+        // 进代理页自动测两侧延迟（过期/从未测才测，没开不测）
         maybeAutoMeasureLatency(false);
     }
 
-    /** 状态卡：当前节点 + 范围/模式/状态 + 延迟（点重测）+ 总开关。 */
+    /**
+     * 状态卡总览：两侧节点 + 哪边开着/各自模式链式 + 连接
+     * 状态 + 生效侧延迟（点重测）+ 内核版本。卡上不放开关，
+     * 开关在下面两行，避免两套开关混淆。
+     */
     private void buildStatusCard() {
-        NodeStore.State state = proxy.getState();
-        NodeProfile current = proxy.currentNode();
-        ProxyScope scope = proxy.getScope();
+        NodeProfile browserNode = proxy.currentNode(ProxySide.BROWSER);
+        NodeProfile systemNode = proxy.currentNode(ProxySide.SYSTEM);
+        SideSelection browserSel = proxy.selection(ProxySide.BROWSER);
+        SideSelection systemSel = proxy.selection(ProxySide.SYSTEM);
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
@@ -4269,17 +4286,22 @@ public class MainActivity extends Activity {
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
         TextView name = new TextView(this);
-        name.setText(current != null ? current.getName() : "还没有节点");
+        name.setText(V0228Logic.INSTANCE.statusCardTitle(
+                proxy.getBrowserEnabled(),
+                browserNode != null ? browserNode.getName() : null,
+                proxy.getSystemEnabled(),
+                systemNode != null ? systemNode.getName() : null));
         name.setTextSize(17);
         name.setTypeface(Typeface.DEFAULT_BOLD);
         name.setMaxLines(1);
         themeText(name, V023Logic.ROLE_FG);
         texts.addView(name);
         TextView subtitle = new TextView(this);
-        subtitle.setText(V0227Logic.INSTANCE.statusCardSubtitle(
-                scope, proxy.getDualEnabled(), state.getRouteMode(),
-                proxy.chainEnabled(ProxySide.BROWSER),
-                proxyStatusText()));
+        subtitle.setText(V0228Logic.INSTANCE.statusCardSubtitle(
+                proxy.getBrowserEnabled(), browserSel.getRouteMode(),
+                browserSel.getChainEnabled(),
+                proxy.getSystemEnabled(), systemSel.getRouteMode(),
+                systemSel.getChainEnabled(), proxyStatusText()));
         subtitle.setTextSize(13);
         themeText(subtitle, V023Logic.ROLE_MUTED);
         texts.addView(subtitle);
@@ -4307,54 +4329,96 @@ public class MainActivity extends Activity {
         latency.setPadding(dp(8), dp(8), dp(10), dp(8));
         latency.setOnClickListener(v -> measureLatency());
         card.addView(latency);
-
-        Switch master = new Switch(this);
-        themeProxySwitch(master);
-        master.setChecked(proxy.isProxyOn());
-        master.setOnCheckedChangeListener((b, checked) -> {
-            // 总开关：关=双开与单范围一起关，开=回到关之前状态
-            applyMaster(checked);
-        });
-        card.addView(master);
         listContent.addView(card);
     }
 
-    /** 状态卡连接状态字（双开看两侧，单范围看当前范围）。 */
+    /** 状态卡连接状态字：开着的侧都连上才「已连接」。 */
     private String proxyStatusText() {
         if (!proxy.isProxyOn()) return "未连接";
-        if (proxy.getDualEnabled()) {
-            ConnectionStatus browser =
-                    ServiceState.INSTANCE.getStatus().getValue();
-            ConnectionStatus system =
-                    ServiceState.INSTANCE.getSystemStatus().getValue();
-            if (browser == ConnectionStatus.STARTED
-                    && system == ConnectionStatus.STARTED) {
-                return "已连接";
-            }
-            if (browser == ConnectionStatus.STARTING
-                    || system == ConnectionStatus.STARTING) {
-                return "连接中";
-            }
-            return "未连接";
-        }
-        ConnectionStatus status = proxy.getScope() == ProxyScope.SYSTEM
-                ? ServiceState.INSTANCE.getSystemStatus().getValue()
-                : ServiceState.INSTANCE.getStatus().getValue();
-        if (status == ConnectionStatus.STARTED) return "已连接";
-        if (status == ConnectionStatus.STARTING) return "连接中";
-        return "未连接";
+        boolean browserOk = !proxy.getBrowserEnabled()
+                || ServiceState.INSTANCE.getStatus().getValue()
+                        == ConnectionStatus.STARTED;
+        boolean systemOk = !proxy.getSystemEnabled()
+                || ServiceState.INSTANCE.getSystemStatus().getValue()
+                        == ConnectionStatus.STARTED;
+        if (browserOk && systemOk) return "已连接";
+        boolean starting =
+                ServiceState.INSTANCE.getStatus().getValue()
+                        == ConnectionStatus.STARTING
+                || ServiceState.INSTANCE.getSystemStatus().getValue()
+                        == ConnectionStatus.STARTING;
+        return starting ? "连接中" : "未连接";
     }
 
-    /** 范围三段选：关 / 仅浏览器 / 全局系统，一眼看清当前范围。 */
-    private void buildScopeSegments() {
+    /**
+     * 每侧开关行：浏览器代理/系统代理各一行，副标题显示本侧
+     * 节点/模式/链式，右侧本侧延迟（点重测）+ 蓝色开关。
+     * 点行本身切到编辑该侧，开哪边一目了然。
+     */
+    private void buildSideSwitchRow(ProxySide side) {
+        SideSelection sel = proxy.selection(side);
+        NodeProfile node = proxy.currentNode(side);
+        boolean enabled = proxy.sideEnabled(side);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(16), dp(10), dp(16), dp(10));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView title = new TextView(this);
+        title.setText(side == ProxySide.BROWSER ? "浏览器代理" : "系统代理");
+        title.setTextSize(16);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        themeText(title, V023Logic.ROLE_FG);
+        texts.addView(title);
+        TextView subtitle = new TextView(this);
+        subtitle.setText(V0228Logic.INSTANCE.sideRowSubtitle(
+                enabled, node != null ? node.getName() : null,
+                sel.getRouteMode(), sel.getChainEnabled()));
+        subtitle.setTextSize(12);
+        themeText(subtitle, V023Logic.ROLE_MUTED);
+        texts.addView(subtitle);
+        row.addView(texts, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView latency = new TextView(this);
+        latency.setText(latencyText(side));
+        latency.setTextSize(13);
+        themeText(latency, V023Logic.ROLE_ACCENT);
+        latency.setPadding(dp(8), dp(8), dp(10), dp(8));
+        latency.setOnClickListener(v -> measureLatency(side));
+        row.addView(latency);
+        Switch sw = new Switch(this);
+        themeProxySwitch(sw);
+        sw.setContentDescription(
+                side == ProxySide.BROWSER ? "浏览器代理开关" : "系统代理开关");
+        sw.setChecked(enabled);
+        sw.setOnCheckedChangeListener(
+                (b, checked) -> applySideEnabled(side, checked));
+        row.addView(sw);
+        row.setOnClickListener(v -> {
+            if (proxyEditSide != side) {
+                proxyEditSide = side;
+                proxyAutoRowsForced = false;
+                showProxyPage();
+            }
+        });
+        listContent.addView(row);
+        listContent.addView(divider());
+    }
+
+    /** 编辑侧两段选：浏览器 / 系统，选中的是下方正在编辑的那侧。 */
+    private void buildEditSideSegments() {
         LinearLayout row = segmentedRow();
-        for (ProxyScope scope : ProxyScope.values()) {
-            // 双开时仅浏览器+全局系统两段同时高亮；点任一段
-            // 退出双开切到该单范围（v0.2.27）
-            row.addView(segmentButton(scope.getLabel(),
-                    V0227Logic.INSTANCE.segmentSelected(scope,
-                            proxy.getScope(), proxy.getDualEnabled()),
-                    v -> applyScope(scope)));
+        for (ProxySide side : ProxySide.values()) {
+            row.addView(segmentButton(side.getLabel(),
+                    side == proxyEditSide,
+                    v -> {
+                        if (proxyEditSide != side) {
+                            proxyEditSide = side;
+                            proxyAutoRowsForced = false;
+                            showProxyPage();
+                        }
+                    }));
         }
         listContent.addView(row);
     }
@@ -4387,72 +4451,16 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 切换范围统一入口：全局系统先走 VPN 授权，离开全局系统
-     * 停 VPN 服务；自动模式没选齐/无节点阻止并提示不切换。
+     * 开/关某一侧统一入口（两侧独立）：开系统侧先走 VPN
+     * 授权，拒绝开关回弹不假开、浏览器侧保持；关系统侧
+     * 停 VPN 服务；无节点/该侧自动模式没选齐阻止并提示，
+     * 不改另一侧状态。
      */
-    private void applyScope(ProxyScope scope) {
-        if (scope == proxy.getScope() && !proxy.getDualEnabled()) {
-            if ("proxy".equals(currentListKind)) showProxyPage();
-                            else if ("subscription".equals(currentListKind)) showSubscriptionPage();
-            return;
-        }
-        if (scope != ProxyScope.OFF) {
-            if (proxy.getState().getNodes().isEmpty()) {
-                toast("还没有节点，先导入节点");
-                if ("proxy".equals(currentListKind)) showProxyPage();
-                            else if ("subscription".equals(currentListKind)) showSubscriptionPage();
-                return;
-            }
-            String error = proxy.autoModeError(ProxySide.BROWSER);
-            if (error != null) {
-                toast(error);
-                if ("proxy".equals(currentListKind)) showProxyPage();
-                            else if ("subscription".equals(currentListKind)) showSubscriptionPage();
-                return;
-            }
-        }
-        boolean wasSystem = proxy.getSystemEnabled();
-        if (scope == ProxyScope.SYSTEM) {
-            // VPN 授权流程：授权成功 enableSystem 里真正切范围
-            Intent prepare = VpnService.prepare(this);
-            if (prepare != null) {
-                startActivityForResult(prepare, REQ_VPN);
-                if ("proxy".equals(currentListKind)) showProxyPage();
-                            else if ("subscription".equals(currentListKind)) showSubscriptionPage();
-                return;
-            }
-            enableSystem();
-        } else {
-            String error = proxy.setScope(scope);
-            if (error != null) {
-                toast(error);
-                if ("proxy".equals(currentListKind)) showProxyPage();
-                            else if ("subscription".equals(currentListKind)) showSubscriptionPage();
-                return;
-            }
-            if (wasSystem) {
-                applyCoreThen(() -> stopVpnService());
-            } else {
-                applyCoreThen(null);
-            }
-        }
-        updateFabs();
-        refreshHome();
-        if ("proxy".equals(currentListKind)) showProxyPage();
-                            else if ("subscription".equals(currentListKind)) showSubscriptionPage();
-    }
-
-    /**
-     * v0.2.27 标题小开关双开：开=浏览器+系统同时开（共用
-     * 同一套选择，当前模式/节点/链式不变），系统侧首次走
-     * VPN 授权，拒绝开关回弹不假开；关=回落开双开前单范围，
-     * 系统侧随之关时停 VPN 服务。
-     */
-    private void applyDual(boolean enabled) {
+    private void applySideEnabled(ProxySide side, boolean enabled) {
         if (!enabled) {
             boolean wasSystem = proxy.getSystemEnabled();
-            proxy.setDualEnabled(false);
-            if (wasSystem && !proxy.getSystemEnabled()) {
+            proxy.setSideEnabled(side, false);
+            if (side == ProxySide.SYSTEM && wasSystem) {
                 applyCoreThen(() -> stopVpnService());
             } else {
                 applyCoreThen(null);
@@ -4467,26 +4475,44 @@ public class MainActivity extends Activity {
             if ("proxy".equals(currentListKind)) showProxyPage();
             return;
         }
-        String error = proxy.autoModeError(ProxySide.BROWSER);
+        String error = proxy.autoModeError(side);
         if (error != null) {
             toast(error);
+            // 切到该侧并展开国内/国外让用户先选好
+            proxyEditSide = side;
+            proxyAutoRowsForced = true;
+            expandedKeys.add("国内");
+            expandedKeys.add("国外");
             if ("proxy".equals(currentListKind)) showProxyPage();
             return;
         }
-        Intent prepare = VpnService.prepare(this);
-        if (prepare != null) {
-            pendingDualEnable = true;
-            startActivityForResult(prepare, REQ_VPN);
-            // 授权结果回来前先回弹开关，不假装已双开
+        if (side == ProxySide.SYSTEM) {
+            Intent prepare = VpnService.prepare(this);
+            if (prepare != null) {
+                pendingSystemEnable = true;
+                startActivityForResult(prepare, REQ_VPN);
+                // 授权结果回来前先回弹开关，不假装已开
+                if ("proxy".equals(currentListKind)) showProxyPage();
+                return;
+            }
+            enableSystemSide();
+            return;
+        }
+        String setError = proxy.setSideEnabled(side, true);
+        if (setError != null) {
+            toast(setError);
             if ("proxy".equals(currentListKind)) showProxyPage();
             return;
         }
-        enableDual();
+        applyCoreThen(null);
+        updateFabs();
+        refreshHome();
+        if ("proxy".equals(currentListKind)) showProxyPage();
     }
 
-    /** VPN 授权已就绪，真正开双开（标题开关/总开关恢复共用）。 */
-    private void enableDual() {
-        String error = proxy.setDualEnabled(true);
+    /** VPN 授权已就绪，真正开系统侧（浏览器侧状态不变）。 */
+    private void enableSystemSide() {
+        String error = proxy.setSideEnabled(ProxySide.SYSTEM, true);
         if (error != null) {
             toast(error);
             if ("proxy".equals(currentListKind)) showProxyPage();
@@ -4500,40 +4526,34 @@ public class MainActivity extends Activity {
         if ("proxy".equals(currentListKind)) showProxyPage();
     }
 
-    /**
-     * 状态卡总开关：关=双开与单范围一起关（记住是否双开）；
-     * 开=回到关之前状态（双开走 VPN 授权流程，单范围同旧）。
-     */
-    private void applyMaster(boolean checked) {
-        if (!checked) {
-            boolean wasSystem = proxy.getSystemEnabled();
-            proxy.setMasterEnabled(false);
-            if (wasSystem) {
-                applyCoreThen(() -> stopVpnService());
-            } else {
-                applyCoreThen(null);
-            }
-            updateFabs();
-            refreshHome();
-            if ("proxy".equals(currentListKind)) showProxyPage();
-            return;
-        }
-        if (proxy.getLastDual()) {
-            applyDual(true);
+    /** 两侧一起关（悬浮键长按）：选择保留，系统侧停 VPN。 */
+    private void applyAllOff() {
+        boolean wasSystem = proxy.getSystemEnabled();
+        proxy.disableAll();
+        if (wasSystem) {
+            applyCoreThen(() -> stopVpnService());
         } else {
-            applyScope(proxy.getLastScope());
+            applyCoreThen(null);
         }
+        updateFabs();
+        refreshHome();
+        if ("proxy".equals(currentListKind)) showProxyPage();
     }
 
+    /**
+     * 编辑侧主体：模式/国内/国外/链式/订阅/本地节点全部
+     * 作用于当前编辑侧，改动只改该侧、另一侧保持其选择
+     * （重建内核时另一侧配置不变）。
+     */
     private void buildProxyBody() {
         NodeStore.State state = proxy.getState();
-        RouteMode mode = state.getRouteMode();
-        String selectedId = state.getSelectedId();
-        String domesticId = state.getDomesticId();
-        String foreignId = state.getForeignId();
-        ProxySide side = V0220Logic.INSTANCE.activeSide(proxy.getScope());
-        if (side == null) side = ProxySide.BROWSER;
-        final ProxySide activeSide = side;
+        final ProxySide activeSide = proxyEditSide != null
+                ? proxyEditSide : ProxySide.BROWSER;
+        SideSelection sel = proxy.selection(activeSide);
+        RouteMode mode = sel.getRouteMode();
+        String selectedId = sel.getSelectedId();
+        String domesticId = sel.getDomesticId();
+        String foreignId = sel.getForeignId();
 
         // 模式一行：分流 / 全局 / 自动
         LinearLayout modes = segmentedRow();
@@ -4541,10 +4561,10 @@ public class MainActivity extends Activity {
             modes.addView(segmentButton(m.getLabel(), m == mode, v -> {
                 // 自动模式没选齐/选重阻止切换并提示，不悄悄变全局
                 if (m == RouteMode.AUTO) {
-                    NodeStore.State st = proxy.getState();
+                    SideSelection cur = proxy.selection(activeSide);
                     String error = V0217Logic.INSTANCE.autoModeError(
-                            proxy.nodeById(st.getDomesticId()),
-                            proxy.nodeById(st.getForeignId()));
+                            proxy.nodeById(cur.getDomesticId()),
+                            proxy.nodeById(cur.getForeignId()));
                     if (error != null) {
                         toast(error);
                         // 展开国内/国外让用户先选好
@@ -4705,6 +4725,11 @@ public class MainActivity extends Activity {
         String marks = "";
         if (node.getId().equals(domesticId)) marks += " 国内";
         if (node.getId().equals(foreignId)) marks += " 国外";
+        // 另一侧选中状态同时标记（按侧分别标记，不冒充本侧）
+        marks += V0228Logic.INSTANCE.otherSideSelectedMark(
+                side, node.getId(),
+                proxy.selection(ProxySide.BROWSER).getSelectedId(),
+                proxy.selection(ProxySide.SYSTEM).getSelectedId());
         String subtitle = node.getProtocol().getLabel()
                 + (sourceName != null ? " · " + sourceName : "") + marks;
         LinearLayout row = new LinearLayout(this);
@@ -6574,7 +6599,8 @@ public class MainActivity extends Activity {
 
     private void setSystemEnabled(boolean enabled) {
         if (!enabled) {
-            // 同步单范围回落关（VPN 被顶掉/授权拒绝走这里）
+            // 只关系统侧回落（VPN 被顶掉/授权拒绝走这里），
+            // 浏览器侧保持不断
             proxy.setSystemEnabled(false);
             applyCoreThen(() -> stopVpnService());
             updateFabs();
@@ -6583,25 +6609,11 @@ public class MainActivity extends Activity {
         }
         Intent prepare = VpnService.prepare(this);
         if (prepare != null) {
+            pendingSystemEnable = true;
             startActivityForResult(prepare, REQ_VPN);
         } else {
-            enableSystem();
+            enableSystemSide();
         }
-    }
-
-    private void enableSystem() {
-        // v0.2.20：切到全局系统范围（一套选择，浏览器被接管）
-        String error = proxy.setScope(ProxyScope.SYSTEM);
-        if (error != null) {
-            toast(error);
-            if ("proxy".equals(currentListKind)) showProxyPage();
-            return;
-        }
-        startVpnService();
-        // v0.2.17：不等猜时间，applyCore 内等 VpnService 真就绪
-        applyCoreThen(null);
-        updateFabs();
-        refreshHome();
     }
 
     private void startVpnService() {
@@ -6621,16 +6633,17 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_VPN) {
             if (resultCode == RESULT_OK) {
-                if (pendingDualEnable) {
-                    pendingDualEnable = false;
-                    enableDual();
-                } else {
-                    enableSystem();
-                }
+                pendingSystemEnable = false;
+                enableSystemSide();
             } else {
-                // 授权拒绝：双开不假开，浏览器侧保持原样
-                pendingDualEnable = false;
-                proxy.setSystemEnabled(false);
+                // 授权拒绝：系统侧不假开（本来没开就不动它），
+                // 浏览器侧保持原样；若系统侧原先开着但授权已
+                // 失效，才回落关系统侧
+                pendingSystemEnable = false;
+                if (proxy.getSystemEnabled()) {
+                    proxy.setSystemEnabled(false);
+                    applyCoreThen(() -> stopVpnService());
+                }
                 toast("系统代理需要 VPN 授权");
                 if ("proxy".equals(currentListKind)) showProxyPage();
                             else if ("subscription".equals(currentListKind)) showSubscriptionPage();
@@ -7094,21 +7107,19 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * v0.2.21 浏览器代理状态栏通知同步（v0.2.27 扩到双开）：
-     * 浏览器侧开（仅浏览器/双开）+ 设置开启 + 浏览器侧内核
-     * 已连接才显示（前台服务保活）；关代理/只开全局系统/
+     * v0.2.21 浏览器代理状态栏通知同步：浏览器侧开着
+     * （单独开或与系统同时开）+ 设置开启 + 浏览器侧内核
+     * 已连接才显示（前台服务保活）；关浏览器侧/只开系统/
      * 设置关通知立即消失；节点不通文案同步。
      */
     private void syncBrowserProxyNotification() {
-        NodeProfile current = proxy.currentNode();
         boolean browserStarted = proxy.getBrowserEnabled()
                 && ServiceState.INSTANCE.getStatus().getValue()
                         == ConnectionStatus.STARTED;
-        String text = V0227Logic.INSTANCE.browserProxyNotification(
-                proxy.getScope(), proxy.getDualEnabled(),
+        String text = V0228Logic.INSTANCE.browserProxyNotification(
+                proxy.getBrowserEnabled(),
                 browserProxyNotifEnabled(),
                 browserStarted,
-                current != null ? current.getName() : null,
                 proxy.healthHint(ProxySide.BROWSER) != null);
         if (text != null) {
             BrowserProxyService.start(this, text);
@@ -7130,7 +7141,9 @@ public class MainActivity extends Activity {
                             : "代理切换失败：" + error);
                 } else {
                     if (toastResult) toast("重连成功");
-                    log("[core] 已切换 范围=" + proxy.getScope()
+                    log("[core] 已切换 浏览器="
+                            + proxy.getBrowserEnabled()
+                            + " 系统=" + proxy.getSystemEnabled()
                             + " 端口=" + proxy.getMixedPort());
                 }
                 updateFabs();
@@ -7148,7 +7161,7 @@ public class MainActivity extends Activity {
         if (revoke != lastRevoke) {
             lastRevoke = revoke;
             if (proxy.getSystemEnabled()) {
-                // 双开被顶掉回落仅浏览器，标题开关同步关闭
+                // 系统侧被顶掉只回落系统侧，浏览器侧保持
                 proxy.setSystemEnabled(false);
                 log("[core] 系统代理被顶掉，回落并重建内核");
                 applyCoreThen(null);

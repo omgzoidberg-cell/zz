@@ -12,15 +12,15 @@ import kotlin.concurrent.thread
 
 /**
  * 火狐版代理编排：Gecko prefs 静态指向固定本地 mixed 端口，内核常驻。
- * v0.2.20 混合式单范围语义：关 / 仅浏览器 / 全局系统三选一，
- * 一套节点选择（两侧字段镜像同步）。v0.2.27 标题小开关双开：
- * 浏览器+系统同时开、共用同一套选择，底层单范围记住开双开
- * 前状态，关双开回落该单范围（语义见 V0227Logic）。
- * 底层仍是双入站引擎：仅浏览器 = 浏览器入站走节点；
- * 全局系统 = TUN 走节点、浏览器入口按系统侧接管；
- * 关 = 浏览器入口 direct 出站。旧 browserEnabled/systemEnabled
- * 标志由 scope 派生保留（VPN 服务/接管逻辑沿用）。
- * 切换范围/节点/模式只重建内核配置，Gecko runtime 不重启；
+ * v0.2.28 浏览器代理与系统代理真正独立：两边可同时开也可单独
+ * 开，各自独立选国内节点、国外节点、模式（分流/全局/自动）与
+ * 链式开关，节点池共用一份、选中状态按侧分别标记，改一侧不
+ * 串扰另一侧（重建内核时另一侧保持其选择）。单内核双入站：
+ * 浏览器入站走浏览器侧选择，TUN 入站走系统侧选择；只开系统
+ * 时浏览器入口按系统侧接管（同 v0.4.1），双关浏览器入口
+ * direct 出站。老数据迁移见 V0228Logic.migrate（镜像时代共用
+ * 选择复制到两侧，不丢）。
+ * 切换开关/节点/模式只重建内核配置，Gecko runtime 不重启；
  * 内核重建失败时端口无人监听，Gecko 连接失败（fail-closed，不直连）。
  */
 class ProxyManager(private val context: Context) {
@@ -33,11 +33,11 @@ class ProxyManager(private val context: Context) {
         context.getSharedPreferences("gecko", Context.MODE_PRIVATE)
 
     /**
-     * 浏览器标志（scope 派生镜像）：每次变化落盘，镜像到
+     * 浏览器侧开关（独立持久化）：每次变化落盘，镜像到
      * ServiceState 供 VPN 被顶掉时服务内重建判定。
      */
     var browserEnabled: Boolean = false
-        set(value) {
+        private set(value) {
             field = value
             prefs.edit()
                 .putBoolean(V0218Logic.PREF_BROWSER_ENABLED, value)
@@ -49,32 +49,21 @@ class ProxyManager(private val context: Context) {
     var browserRestoreNote: String? = null
         private set
 
-    /**
-     * v0.2.20 单范围：关 / 仅浏览器 / 全局系统。
-     * 持久化在 prefs；老双开关首次升级按 V0220Logic.migrateScope
-     * 迁移（双开优先全局系统），统一选择取对应侧并镜像两侧。
-     */
-    var scope: ProxyScope = ProxyScope.OFF
-        private set
+    /** 任一侧开着（主页入口/悬浮键判定）。 */
+    fun isProxyOn(): Boolean =
+        V0228Logic.anyOn(browserEnabled, systemEnabled)
 
-    /** 上次非关范围（总开关重开时回到它），默认仅浏览器。 */
-    var lastScope: ProxyScope = ProxyScope.BROWSER
-        private set
+    /** 某侧开关当前状态。 */
+    fun sideEnabled(side: ProxySide): Boolean =
+        if (side == ProxySide.BROWSER) browserEnabled else systemEnabled
 
-    /**
-     * v0.2.27 双开：浏览器+系统同时开，共用同一套选择。
-     * scope 仍是底层单范围（开双开前状态），双开时两标志
-     * 恒 true；关双开回落 scope。
-     */
-    var dualEnabled: Boolean = false
-        private set
-
-    /** 总开关关之前是否双开（重开恢复双开用）。 */
-    var lastDual: Boolean = false
-        private set
-
-    /** 任一侧开着（双开或单范围非关）。 */
-    fun isProxyOn(): Boolean = V0227Logic.anyOn(scope, dualEnabled)
+    /** 某侧当前选择（节点/模式/国内/国外/链式，独立不镜像）。 */
+    fun selection(side: ProxySide): SideSelection =
+        if (side == ProxySide.BROWSER) {
+            state.browserSelection
+        } else {
+            state.systemSelection
+        }
 
     init {
         val persistedBrowser = prefs.getBoolean(
@@ -84,172 +73,91 @@ class ProxyManager(private val context: Context) {
         val persistedScope = prefs.getString(
             V0220Logic.PREF_PROXY_SCOPE, null,
         )?.let { runCatching { ProxyScope.valueOf(it) }.getOrNull() }
-        val persistedDual = prefs.getBoolean(
-            V0227Logic.PREF_DUAL_ENABLED, false,
+        val alreadyIndependent = prefs.getBoolean(
+            V0228Logic.PREF_INDEPENDENT_V228, false,
         )
-        lastDual = prefs.getBoolean(V0227Logic.PREF_LAST_DUAL, false)
-        val migrated = if (persistedScope == null) {
-            // 首次升级：双开优先全局系统，统一选择取系统侧；
-            // 只开浏览器/双关取浏览器侧（见 V0220Logic 注释）
-            val source = V0220Logic.migrationSourceSide(persistedSystem)
-            unifySelection(source)
-            V0220Logic.migrateScope(persistedBrowser, persistedSystem)
-        } else {
-            // 已有范围：与旧标志对账（被顶掉只清了标志时回落关），
-            // 选择以当前范围侧为准重新镜像，防导入旧备份两侧分叉
-            val reconciled = V0220Logic.reconcileScope(
-                persistedScope, persistedBrowser, persistedSystem,
-            )
-            unifySelection(
-                V0220Logic.activeSide(reconciled) ?: ProxySide.BROWSER,
-            )
-            reconciled
-        }
-        // v0.2.27 双开对账：双开持久化与旧双标志不一致时以
-        // 标志为准（进程不在时 VPN 被顶掉只清系统标志，回落
-        // 仅浏览器不复活系统侧；双标志都在才保持双开）
-        scope = migrated
-        when (V0227Logic.reconcileDual(
-            persistedDual, persistedBrowser, persistedSystem,
-        )) {
-            V0227Logic.DualReconcile.KEEP_DUAL -> dualEnabled = true
-            V0227Logic.DualReconcile.FALLBACK_BROWSER ->
-                scope = ProxyScope.BROWSER
-            V0227Logic.DualReconcile.FALLBACK_SYSTEM ->
-                scope = ProxyScope.SYSTEM
-            V0227Logic.DualReconcile.OFF -> scope = ProxyScope.OFF
-            null -> Unit
-        }
-        // 恢复校验：开着但无节点/自动模式选不齐 -> 恢复为关并提示，
-        // 不假装开着（同 v0.2.18 浏览器开关恢复语义，扩到双开）
-        if (isProxyOn() && state.nodes.isEmpty()) {
-            browserRestoreNote =
-                "代理上次开着，但现在没有节点，已恢复为关闭"
-            scope = ProxyScope.OFF
-            dualEnabled = false
-        } else if (isProxyOn()) {
-            val error = autoModeError(ProxySide.BROWSER)
-            if (error != null) {
+        // v0.2.28 迁移：镜像时代共用选择复制到两侧，开关以旧
+        // 双标志为准（双开两边都开、被顶掉回落仅浏览器）；
+        // 已迁移/更老双开关时代原样保留，绝不再镜像
+        val migrated = V0228Logic.migrate(
+            persistedScope = persistedScope,
+            browserFlag = persistedBrowser,
+            systemFlag = persistedSystem,
+            browserSelection = state.browserSelection,
+            systemSelection = state.systemSelection,
+            alreadyIndependent = alreadyIndependent,
+        )
+        state = state.copy(
+            selectedId = migrated.browserSelection.selectedId,
+            routeMode = migrated.browserSelection.routeMode,
+            domesticId = migrated.browserSelection.domesticId,
+            foreignId = migrated.browserSelection.foreignId,
+            browserChainEnabled = migrated.browserSelection.chainEnabled,
+            systemSelectedId = migrated.systemSelection.selectedId,
+            systemRouteMode = migrated.systemSelection.routeMode,
+            systemDomesticId = migrated.systemSelection.domesticId,
+            systemForeignId = migrated.systemSelection.foreignId,
+            systemChainEnabled = migrated.systemSelection.chainEnabled,
+            systemEnabled = migrated.systemEnabled,
+        )
+        browserEnabled = migrated.browserEnabled
+        // 恢复校验按侧独立：某侧开着但无节点/自动模式选不齐
+        // 只关该侧并提示，另一侧保持，不假装开着
+        for (side in ProxySide.values()) {
+            if (!sideEnabled(side)) continue
+            val problem = when {
+                state.nodes.isEmpty() -> "现在没有节点"
+                else -> autoModeError(side)
+            }
+            if (problem != null) {
                 browserRestoreNote =
-                    "代理上次开着，但$error，已恢复为关闭"
-                scope = ProxyScope.OFF
-                dualEnabled = false
+                    "${side.label}代理上次开着，但$problem，已恢复为关闭"
+                setSideFlag(side, false)
             }
         }
-        lastScope = V0220Logic.reopenScope(
-            prefs.getString(V0220Logic.PREF_LAST_SCOPE, null)
-                ?.let { runCatching { ProxyScope.valueOf(it) }.getOrNull() }
-                ?: scope,
-        )
-        applyScopeFlags()
-    }
-
-    /** 把某一侧选择镜像到两侧（一套选择语义），落盘。 */
-    private fun unifySelection(source: ProxySide) {
-        val sel = if (source == ProxySide.BROWSER) {
-            state.browserSelection
-        } else {
-            state.systemSelection
-        }
-        state = state.copy(
-            selectedId = sel.selectedId,
-            routeMode = sel.routeMode,
-            domesticId = sel.domesticId,
-            foreignId = sel.foreignId,
-            browserChainEnabled = sel.chainEnabled,
-            systemSelectedId = sel.selectedId,
-            systemRouteMode = sel.routeMode,
-            systemDomesticId = sel.domesticId,
-            systemForeignId = sel.foreignId,
-            systemChainEnabled = sel.chainEnabled,
-        )
         save()
-    }
-
-    /** scope+双开落到旧双标志 + prefs（init 与切换共用）。 */
-    private fun applyScopeFlags() {
-        browserEnabled = V0227Logic.browserFlag(scope, dualEnabled)
-        val systemFlag = V0227Logic.systemFlag(scope, dualEnabled)
-        if (state.systemEnabled != systemFlag) {
-            state = state.copy(systemEnabled = systemFlag)
-            save()
-        }
+        // 迁移完成标记 + 清掉旧单范围/双开持久化，防以后误读
         prefs.edit()
-            .putString(V0220Logic.PREF_PROXY_SCOPE, scope.name)
-            .putString(V0220Logic.PREF_LAST_SCOPE, lastScope.name)
-            .putBoolean(V0227Logic.PREF_DUAL_ENABLED, dualEnabled)
-            .putBoolean(V0227Logic.PREF_LAST_DUAL, lastDual)
+            .putBoolean(V0228Logic.PREF_INDEPENDENT_V228, true)
+            .remove(V0220Logic.PREF_PROXY_SCOPE)
+            .remove(V0220Logic.PREF_LAST_SCOPE)
+            .remove(V0227Logic.PREF_DUAL_ENABLED)
+            .remove(V0227Logic.PREF_LAST_DUAL)
             .apply()
     }
 
-    /**
-     * 切换范围（单选语义）。开着（仅浏览器/全局系统）时先校验
-     * 自动模式选齐，没选齐返回中文原因且不改状态；关永远成功。
-     * 全局系统的 VPN 授权由 UI 在调用前处理（prepare 流程）。
-     * 返回 null 表示成功，调用方随后 applyCore 生效。
-     */
-    fun setScope(newScope: ProxyScope): String? {
-        if (newScope != ProxyScope.OFF) {
-            if (state.nodes.isEmpty()) return "还没有节点，先导入节点"
-            val error = autoModeError(
-                V0220Logic.activeSide(newScope) ?: ProxySide.BROWSER,
-            )
-            if (error != null) return error
-            lastScope = newScope
+    /** 只改某侧开关标志并落盘（不校验，内部/回落路径用）。 */
+    private fun setSideFlag(side: ProxySide, enabled: Boolean) {
+        if (side == ProxySide.BROWSER) {
+            browserEnabled = enabled
+        } else if (state.systemEnabled != enabled) {
+            state = state.copy(systemEnabled = enabled)
+            save()
         }
-        // 点三段选任一段退出双开、切到该单范围（v0.2.27）
-        dualEnabled = false
-        lastDual = false
-        scope = newScope
-        resetHealth()
-        applyScopeFlags()
-        return null
     }
 
     /**
-     * v0.2.27 开/关双开。开：浏览器+系统同时开，共用同一套
-     * 选择，底层单范围不变（记住开双开前状态）；先校验节点/
-     * 自动模式，没选齐返回中文原因不改状态。系统侧 VPN 授权
-     * 由 UI 在调用前处理（prepare 流程，拒绝不调用本方法，
-     * 标题开关回弹不假开）。关：回落开双开前的单范围。
-     * 返回 null 成功，调用方随后 applyCore 生效。
+     * 开/关某侧代理（两侧独立，互不影响）。开时先校验该侧
+     * 节点/自动模式选齐，没选齐返回中文原因且不改状态；
+     * 关永远成功。系统侧 VPN 授权由 UI 在调用前处理
+     * （prepare 流程，拒绝不调用本方法、不假开，浏览器侧
+     * 保持原样）。返回 null 成功，调用方随后 applyCore 生效。
      */
-    fun setDualEnabled(enabled: Boolean): String? {
+    fun setSideEnabled(side: ProxySide, enabled: Boolean): String? {
         if (enabled) {
             if (state.nodes.isEmpty()) return "还没有节点，先导入节点"
-            autoModeError(ProxySide.BROWSER)?.let { return it }
-            if (scope != ProxyScope.OFF) lastScope = scope
-            lastDual = true
-        } else {
-            lastDual = false
+            autoModeError(side)?.let { return it }
         }
-        dualEnabled = enabled
-        resetHealth()
-        applyScopeFlags()
+        setSideFlag(side, enabled)
+        resetHealth(side)
         return null
     }
 
-    /**
-     * 状态卡总开关：关 = 双开与单范围一起关（记住是否双开，
-     * 重开恢复）；开 = 回到关之前状态（双开或上次单范围）。
-     * 开双开时系统侧 VPN 授权由 UI 先处理。返回 null 成功。
-     */
-    fun setMasterEnabled(enabled: Boolean): String? {
-        if (!enabled) {
-            lastDual = dualEnabled
-            if (scope != ProxyScope.OFF) lastScope = scope
-            dualEnabled = false
-            scope = ProxyScope.OFF
-            resetHealth()
-            applyScopeFlags()
-            return null
-        }
-        return if (lastDual) {
-            scope = lastScope
-            setDualEnabled(true)
-        } else {
-            setScope(lastScope)
-        }
+    /** 两侧一起关（连接悬浮键长按断开用），选择保留。 */
+    fun disableAll() {
+        setSideFlag(ProxySide.BROWSER, false)
+        setSideFlag(ProxySide.SYSTEM, false)
+        resetHealth()
     }
 
     val systemEnabled: Boolean get() = state.systemEnabled
@@ -335,22 +243,13 @@ class ProxyManager(private val context: Context) {
     /**
      * 整体替换状态并落盘（导入数据用）：只换 state + save，
      * 不自动重启内核，UI 随后自行 applyCoreThen 生效。
-     * systemEnabled 等语义由导入逻辑保证，这里不做修正。
      */
     fun replaceState(newState: NodeStore.State) {
-        state = newState
-        // v0.2.20：一套选择语义，导入的旧双侧选择按其开关状态
-        // 迁移统一（双开取系统侧），范围同步派生
-        unifySelection(
-            V0220Logic.migrationSourceSide(state.systemEnabled),
-        )
-        dualEnabled = false
-        lastDual = false
-        scope = V0220Logic.migrateScope(
-            browserEnabled, state.systemEnabled,
-        )
-        if (scope != ProxyScope.OFF) lastScope = scope
-        applyScopeFlags()
+        // v0.2.28：两侧选择独立原样保留（导入文件里两侧不同
+        // 就按不同生效），不再镜像统一；两侧开关保留本机当前
+        // 状态，导入不自动开/关任一侧
+        state = newState.copy(systemEnabled = state.systemEnabled)
+        save()
     }
 
     fun importText(text: String): String {
@@ -398,121 +297,113 @@ class ProxyManager(private val context: Context) {
         save()
     }
 
-    /**
-     * 选节点（一套选择，两侧镜像）。side 参数保留兼容旧调用，
-     * v0.2.20 起忽略：范围切换不换节点，所见即所得。
-     */
+    /** 选节点：只改该侧选中，另一侧保持不变（节点池共用）。 */
     fun select(side: ProxySide, id: String) {
-        resetHealth()
-        state = state.copy(selectedId = id, systemSelectedId = id)
-        save()
-    }
-
-    fun setMode(side: ProxySide, mode: RouteMode) {
-        resetHealth()
-        state = state.copy(routeMode = mode, systemRouteMode = mode)
-        save()
-    }
-
-    fun setAutoNode(side: ProxySide, domestic: Boolean, id: String) {
-        resetHealth()
-        state = if (domestic) {
-            state.copy(domesticId = id, systemDomesticId = id)
+        resetHealth(side)
+        state = if (side == ProxySide.BROWSER) {
+            state.copy(selectedId = id)
         } else {
-            state.copy(foreignId = id, systemForeignId = id)
-        }
-        // 链式开着时改选导致组合无效（选重/协议不兼容）-> 自动关链，
-        // UI 在调用前对比 chainEnabled 变化给用户提示，不静默坏配置
-        if (chainEnabled(side) && chainError(side) != null) {
-            state = state.copy(
-                browserChainEnabled = false,
-                systemChainEnabled = false,
-            )
+            state.copy(systemSelectedId = id)
         }
         save()
     }
 
-    /** 链式开关当前状态（一套选择，两侧镜像一致）。 */
-    fun chainEnabled(side: ProxySide): Boolean = state.browserChainEnabled
+    /** 改模式：只改该侧模式，另一侧保持不变。 */
+    fun setMode(side: ProxySide, mode: RouteMode) {
+        resetHealth(side)
+        state = if (side == ProxySide.BROWSER) {
+            state.copy(routeMode = mode)
+        } else {
+            state.copy(systemRouteMode = mode)
+        }
+        save()
+    }
+
+    /** 改国内/国外节点：只改该侧，另一侧保持不变。 */
+    fun setAutoNode(side: ProxySide, domestic: Boolean, id: String) {
+        resetHealth(side)
+        state = when {
+            side == ProxySide.BROWSER && domestic ->
+                state.copy(domesticId = id)
+            side == ProxySide.BROWSER ->
+                state.copy(foreignId = id)
+            domestic -> state.copy(systemDomesticId = id)
+            else -> state.copy(systemForeignId = id)
+        }
+        // 该侧链式开着时改选导致组合无效（选重/协议不兼容）
+        // -> 只自动关该侧链，另一侧链式不受影响；UI 在调用前
+        // 对比 chainEnabled 变化给用户提示，不静默坏配置
+        if (chainEnabled(side) && chainError(side) != null) {
+            state = if (side == ProxySide.BROWSER) {
+                state.copy(browserChainEnabled = false)
+            } else {
+                state.copy(systemChainEnabled = false)
+            }
+        }
+        save()
+    }
+
+    /** 某侧链式开关当前状态（两侧独立）。 */
+    fun chainEnabled(side: ProxySide): Boolean =
+        selection(side).chainEnabled
 
     /** 该侧按当前国内/国外选择开链式的校验错误，null 表示可开。 */
     fun chainError(side: ProxySide): String? {
-        val sel = if (side == ProxySide.BROWSER) {
-            state.browserSelection
-        } else {
-            state.systemSelection
-        }
+        val sel = selection(side)
         return V0211Logic.chainError(
             nodeById(sel.domesticId), nodeById(sel.foreignId),
         )
     }
 
     /**
-     * 开/关该侧链式。开启时先校验（未选齐/选重/协议不兼容都阻止并
-     * 返回中文原因，不落盘）；关闭永远成功。返回 null 表示成功。
+     * 开/关该侧链式（只改该侧）。开启时先校验（未选齐/选重/
+     * 协议不兼容都阻止并返回中文原因，不落盘）；关闭永远成功。
+     * 返回 null 表示成功。
      */
     fun setChainEnabled(side: ProxySide, enabled: Boolean): String? {
         if (enabled) {
             val error = chainError(side)
             if (error != null) return error
         }
-        state = state.copy(
-            browserChainEnabled = enabled,
-            systemChainEnabled = enabled,
-        )
+        resetHealth(side)
+        state = if (side == ProxySide.BROWSER) {
+            state.copy(browserChainEnabled = enabled)
+        } else {
+            state.copy(systemChainEnabled = enabled)
+        }
         save()
         return null
     }
 
     /**
-     * 旧入口兼容：系统开关变化同步范围（开=全局系统，关且
-     * 当前是全局系统=关）。VPN 被顶掉/授权拒绝走关这里：
-     * 双开回落仅浏览器（浏览器侧保持），授权拒绝时系统侧
-     * 本来没开、不误关浏览器（见 V0227Logic）。
+     * 系统侧回落入口：VPN 被其他应用顶掉/授权撤销时只关
+     * 系统侧，浏览器侧保持不断（授权拒绝时系统侧本来没开，
+     * 不误关浏览器）。开系统侧请走 setSideEnabled 校验路径。
      */
     fun setSystemEnabled(enabled: Boolean) {
-        if (enabled) {
-            if (!dualEnabled) {
-                scope = ProxyScope.SYSTEM
-                lastScope = ProxyScope.SYSTEM
-            }
-        } else {
-            scope = V0227Logic.scopeAfterSystemRevoked(scope, dualEnabled)
-            if (dualEnabled) {
-                dualEnabled = false
-                lastDual = false
-                lastScope = ProxyScope.BROWSER
-            }
-        }
-        applyScopeFlags()
+        setSideFlag(ProxySide.SYSTEM, enabled)
+        resetHealth(ProxySide.SYSTEM)
     }
 
-    /** 旧入口兼容：浏览器开关变化同步范围（双开时关浏览器回落全局系统）。 */
-    fun setBrowserEnabledCompat(enabled: Boolean) {
-        if (enabled) {
-            if (!dualEnabled) {
-                scope = ProxyScope.BROWSER
-                lastScope = ProxyScope.BROWSER
-            }
-        } else if (dualEnabled) {
-            dualEnabled = false
-            lastDual = false
-            scope = ProxyScope.SYSTEM
-            lastScope = ProxyScope.SYSTEM
-        } else if (scope == ProxyScope.BROWSER) {
-            scope = ProxyScope.OFF
-        }
-        applyScopeFlags()
-    }
-
-    /** 当前生效节点（状态卡显示）：自动/链式看国外落地，其余看选中。 */
-    fun currentNode(): NodeProfile? {
-        val sel = state.browserSelection
+    /**
+     * 某侧当前生效节点（状态卡/开关行显示）：自动/链式看
+     * 国外落地，其余看该侧选中。
+     */
+    fun currentNode(side: ProxySide): NodeProfile? {
+        val sel = selection(side)
         return if (sel.chainEnabled || sel.routeMode == RouteMode.AUTO) {
             nodeById(sel.foreignId) ?: nodeById(sel.selectedId)
         } else {
             nodeById(sel.selectedId) ?: state.nodes.firstOrNull()
         }
+    }
+
+    /** 浏览器流量当前生效侧的节点（浏览器开看浏览器侧，只开系统看系统侧）。 */
+    fun currentNode(): NodeProfile? {
+        val side = DualProxyLogic.effectiveBrowserSide(
+            browserEnabled, systemEnabled,
+        ) ?: ProxySide.BROWSER
+        return currentNode(side)
     }
 
     fun nodeById(id: String?): NodeProfile? =
@@ -530,11 +421,7 @@ class ProxyManager(private val context: Context) {
 
     /** 该侧自动模式校验错误（UI 点自动/开开关前提示用），null 可开。 */
     fun autoModeError(side: ProxySide): String? {
-        val sel = if (side == ProxySide.BROWSER) {
-            state.browserSelection
-        } else {
-            state.systemSelection
-        }
+        val sel = selection(side)
         if (sel.routeMode != RouteMode.AUTO) return null
         return V0217Logic.autoModeError(
             nodeById(sel.domesticId), nodeById(sel.foreignId),
@@ -715,14 +602,14 @@ class ProxyManager(private val context: Context) {
      * 测某一侧的 generate_204 延迟（v0.2.11 分侧测速）。
      * 经 Clash API /proxies/{tag}/delay 按出站 tag 测：内核以该侧
      * 出站为 dialer 请求 generate_204，链式时出站带 detour，测的
-     * 是整条链；双开不同节点时两 tag 不同，绝不测串。Clash API
+     * 是整条链；两侧不同节点时两 tag 不同，绝不测串。Clash API
      * 本就随配置生成（随机回环端口），不新增入站、配置不变。
      * 该侧没开直接回调 null（UI 显示 --，不测）。
      *
      * WireGuard 例外：WG 是 endpoint 不在 Clash outbound 表里，
      * /proxies/{tag}/delay 会 404。此时回退旧路径（经 mixed 入口
      * 请求 generate_204），但只在该侧正是浏览器入口生效侧时才测
-     * （浏览器开测浏览器 WG、只开系统测系统 WG 接管路径）；双开且
+     * （浏览器开测浏览器 WG、只开系统测系统 WG 接管路径）；两侧都开且
      * 系统侧是 WG 时无法与浏览器侧分离，回调 null 显示 --，不假装
      * 测了系统侧。内核挂了/端口未就绪回调 null，不直连回退。
      */
@@ -749,7 +636,7 @@ class ProxyManager(private val context: Context) {
             } else {
                 nodeById(sel.selectedId) ?: state.nodes.firstOrNull()
             }
-            // attempted=false 表示根本没测成（WG 双开无法分离/
+            // attempted=false 表示根本没测成（WG 两侧都开无法分离/
             // Clash 端口未就绪），不记健康失败，避免误报不通
             val (result, attempted) = if (
                 exitNode?.protocol ==
@@ -971,11 +858,7 @@ class ProxyManager(private val context: Context) {
             },
         )
         CoreController.updateVpnNotification(
-            when {
-                systemOn && dualEnabled -> "浏览器+系统 · 已连接"
-                systemOn -> "系统代理 · 已连接"
-                else -> "系统代理"
-            },
+            V0228Logic.vpnNotificationText(browserOn, systemOn),
         )
     }
 }

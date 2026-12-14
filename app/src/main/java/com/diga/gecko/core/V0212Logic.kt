@@ -16,18 +16,18 @@ object V0212Logic {
 
     // ------------------------------------------------ 开关种类
 
-    /** 普通开关（设置等）：开启实心绿色，正常尺寸。 */
+    /** 普通开关（设置等）：开启实心蓝（v0.2.28），正常尺寸。 */
     const val SWITCH_NORMAL = 0
 
-    /** 代理页底部三开关：开启实心红色，放大（v0.2.11 尺寸保持）。 */
+    /** 代理开关：开启实心蓝（v0.2.28），放大（v0.2.11 尺寸保持）。 */
     const val SWITCH_PROXY = 1
 
-    /** 链式代理开关（代理页内）：开启实心红色，正常尺寸。 */
+    /** 链式代理开关（代理页内）：开启实心蓝（v0.2.28），正常尺寸。 */
     const val SWITCH_CHAIN = 2
 
     // ------------------------------------------------ 实心颜色
 
-    /** 开启轨道实心色：代理/链式红，普通绿。alpha 恒 FF。 */
+    /** 开启轨道实心色：全 App 统一蓝（v0.2.28）。alpha 恒 FF。 */
     fun switchOnColor(kind: Int, dark: Boolean): Int = when (kind) {
         SWITCH_PROXY, SWITCH_CHAIN -> V0211Logic.proxySwitchOnColor(dark)
         else -> V0211Logic.normalSwitchOnColor(dark)

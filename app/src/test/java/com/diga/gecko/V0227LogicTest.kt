@@ -304,31 +304,27 @@ class V0227LogicTest {
 
     @Test
     fun wiringTitleSwitchAuthAndRevoke() {
+        // v0.2.28 起标题双开小开关已去掉、两侧独立（见
+        // V0228LogicTest）；本文件只保留 v0.2.27 纯逻辑回归，
+        // 接线断言同步新语义：无标题开关、系统侧授权回弹
         val main = src("app/src/main/java/com/diga/gecko/MainActivity.java")
         val manager = src(
             "app/src/main/java/com/diga/gecko/core/ProxyManager.kt",
         )
         assertTrue(main.isNotEmpty() && manager.isNotEmpty())
-        // 标题旁双开开关 + 内容描述
-        assertTrue(main.contains("双开浏览器和系统代理"))
-        assertTrue(main.contains("applyDual(checked)"))
-        assertTrue(main.contains("pendingDualEnable"))
-        // 授权拒绝回弹：pending 清除 + 不假开
-        assertTrue(main.contains("pendingDualEnable = false"))
-        // 状态卡/三段/主页/通知双开感知
-        assertTrue(main.contains("V0227Logic.INSTANCE.statusCardSubtitle"))
-        assertTrue(main.contains("V0227Logic.INSTANCE.segmentSelected"))
-        assertTrue(main.contains("V0227Logic.INSTANCE.homeProxyIconColor"))
+        assertFalse(main.contains("双开浏览器和系统代理"))
+        assertFalse(main.contains("pendingDualEnable"))
+        assertTrue(main.contains("pendingSystemEnable"))
+        assertTrue(main.contains("pendingSystemEnable = false"))
+        assertTrue(main.contains("V0228Logic.INSTANCE.statusCardSubtitle"))
+        assertTrue(main.contains("V0228Logic.INSTANCE.homeProxyIconColor"))
         assertTrue(
-            main.contains("V0227Logic.INSTANCE.browserProxyNotification"),
+            main.contains("V0228Logic.INSTANCE.browserProxyNotification"),
         )
         assertTrue(main.contains("proxy.isProxyOn()"))
-        // Manager 双开状态机
-        assertTrue(manager.contains("fun setDualEnabled"))
-        assertTrue(manager.contains("fun setMasterEnabled"))
-        assertTrue(manager.contains("V0227Logic.reconcileDual"))
-        assertTrue(manager.contains("V0227Logic.scopeAfterSystemRevoked"))
-        assertTrue(manager.contains("浏览器+系统 · 已连接"))
+        assertTrue(manager.contains("fun setSideEnabled"))
+        assertTrue(manager.contains("V0228Logic.migrate"))
+        assertFalse(manager.contains("fun setDualEnabled"))
     }
 
     @Test
@@ -336,12 +332,12 @@ class V0227LogicTest {
         val main = src("app/src/main/java/com/diga/gecko/MainActivity.java")
         val gradle = src("app/build.gradle.kts")
         val manual = src("manual-build.py")
-        assertTrue(main.contains("VERSION = \"0.2.27\""))
-        assertTrue(gradle.contains("versionCode = 31"))
-        assertTrue(gradle.contains("versionName = \"0.2.27\""))
-        assertTrue(manual.contains("\"--version-name\", \"0.2.27\""))
-        assertTrue(manual.contains("\"--version-code\", \"31\""))
-        assertTrue(manual.contains("VERSION_CODE = 31"))
-        assertTrue(manual.contains("VERSION_NAME = \"0.2.27\""))
+        assertTrue(main.contains("VERSION = \"0.2.28\""))
+        assertTrue(gradle.contains("versionCode = 32"))
+        assertTrue(gradle.contains("versionName = \"0.2.28\""))
+        assertTrue(manual.contains("\"--version-name\", \"0.2.28\""))
+        assertTrue(manual.contains("\"--version-code\", \"32\""))
+        assertTrue(manual.contains("VERSION_CODE = 32"))
+        assertTrue(manual.contains("VERSION_NAME = \"0.2.28\""))
     }
 }

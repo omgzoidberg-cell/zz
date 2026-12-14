@@ -10,18 +10,18 @@ import org.junit.Test
 
 class V026LogicTest {
 
-    /** 所有开关开启统一绿色、关闭灰可辨，深浅模式都清晰。 */
+    /** 所有开关开启统一蓝色（v0.2.28）、关闭灰可辨，深浅模式都清晰。 */
     @Test
-    fun allSwitchesGreen() {
+    fun allSwitchesBlue() {
         for (dark in listOf(false, true)) {
             val on = V026Logic.switchOnColor(dark)
             val off = V026Logic.switchOffColor(dark)
             val bg = V022Logic.bgColor(dark)
-            // 绿色：G 通道明显高于 R/B
+            // 蓝色：B 通道明显高于 R/G
             val r = (on shr 16) and 0xFF
             val g = (on shr 8) and 0xFF
             val b = on and 0xFF
-            assertTrue("green hue dark=$dark", g > r + 40 && g > b + 40)
+            assertTrue("blue hue dark=$dark", b > r + 40 && b > g + 40)
             assertTrue(
                 "switch on/bg dark=$dark",
                 V023Logic.contrastRatio(on, bg) >= 3.0)
@@ -32,8 +32,8 @@ class V026LogicTest {
                 "switch off/bg dark=$dark",
                 V023Logic.contrastRatio(off, bg) >= 1.4)
         }
-        assertEquals(0xFF1E9E4A.toInt(), V026Logic.switchOnColor(false))
-        assertEquals(0xFF30D158.toInt(), V026Logic.switchOnColor(true))
+        assertEquals(0xFF007AFF.toInt(), V026Logic.switchOnColor(false))
+        assertEquals(0xFF0A84FF.toInt(), V026Logic.switchOnColor(true))
     }
 
     /** 下拉刷新判定：顶部竖直下拉触发，其余情形不抢手势。 */

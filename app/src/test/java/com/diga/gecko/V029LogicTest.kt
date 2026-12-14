@@ -35,8 +35,9 @@ class V029LogicTest {
         assertTrue(src.contains("listScroll.scrollTo(0, 0)"))
         // 内容区显式 weight
         assertTrue(src.contains("V029Logic.LIST_CONTENT_WEIGHT"))
-        // v0.2.20 混合式：状态卡+范围三段+订阅入口，底部三开关去掉
-        for (s in listOf("buildStatusCard", "buildScopeSegments",
+        // v0.2.28：状态卡总览+两侧开关行+编辑侧两段+订阅入口
+        for (s in listOf("buildStatusCard", "buildSideSwitchRow",
+                "buildEditSideSegments",
                 "buildProxyBody", "本地节点", "重连内核",
                 "showSubscriptionPage")) {
             assertTrue("代理页缺 $s", src.contains(s))

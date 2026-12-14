@@ -214,21 +214,21 @@ class V0225LogicTest {
 
     @Test
     fun versionBumped() {
-        assertTrue(main.contains("VERSION = \"0.2.27\""))
+        assertTrue(main.contains("VERSION = \"0.2.28\""))
         val gradle = src("app/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 31"))
-        assertTrue(gradle.contains("versionName = \"0.2.27\""))
+        assertTrue(gradle.contains("versionCode = 32"))
+        assertTrue(gradle.contains("versionName = \"0.2.28\""))
         val manual = src("manual-build.py")
-        assertTrue(manual.contains("\"--version-code\", \"31\""))
-        assertTrue(manual.contains("\"--version-name\", \"0.2.27\""))
-        assertTrue(manual.contains("VERSION_CODE = 31"))
-        assertTrue(manual.contains("VERSION_NAME = \"0.2.27\""))
+        assertTrue(manual.contains("\"--version-code\", \"32\""))
+        assertTrue(manual.contains("\"--version-name\", \"0.2.28\""))
+        assertTrue(manual.contains("VERSION_CODE = 32"))
+        assertTrue(manual.contains("VERSION_NAME = \"0.2.28\""))
         // 不瘦身：d8 原样、omni 不裁剪（同 v0.2.21 打包）
         assertTrue(manual.contains("com.android.tools.r8.D8"))
         assertFalse(manual.contains("--pg-conf"))
         assertFalse(manual.contains("trim_omni(omni)"))
         val verify = src("verify-apk.sh")
-        assertTrue(verify.contains("'0.2.27'"))
+        assertTrue(verify.contains("'0.2.28'"))
         assertTrue(verify.contains("添加磁力链接"))
     }
 }

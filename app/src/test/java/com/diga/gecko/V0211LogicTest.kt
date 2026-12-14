@@ -427,18 +427,15 @@ class V0211LogicTest {
             V0211Logic.PROXY_COLUMN_TITLES)
         assertEquals(96, V0211Logic.proxyFooterHeightDp())
         assertTrue(V0211Logic.PROXY_SWITCH_SCALE > 1f)
-        // 代理开关开启红色（R 通道占主导），普通开关仍绿色（G 占主导）
+        // v0.2.28：代理与普通开关统一实心蓝（B 通道占主导）
         for (dark in listOf(false, true)) {
-            val red = V0211Logic.proxySwitchOnColor(dark)
-            val r = (red shr 16) and 0xFF
-            val g = (red shr 8) and 0xFF
-            val b = red and 0xFF
-            assertTrue("dark=$dark 代理开关应红色", r > g && r > b)
-            val green = V0211Logic.normalSwitchOnColor(dark)
-            val gr = (green shr 16) and 0xFF
-            val gg = (green shr 8) and 0xFF
-            assertTrue("dark=$dark 普通开关应绿色", gg > gr)
-            assertTrue(red != V0211Logic.proxySwitchOffColor(dark))
+            val blue = V0211Logic.proxySwitchOnColor(dark)
+            val r = (blue shr 16) and 0xFF
+            val g = (blue shr 8) and 0xFF
+            val b = blue and 0xFF
+            assertTrue("dark=$dark 代理开关应蓝色", b > g && b > r)
+            assertEquals(blue, V0211Logic.normalSwitchOnColor(dark))
+            assertTrue(blue != V0211Logic.proxySwitchOffColor(dark))
         }
         // 延迟文案：没开 --、测中 …、测通 Nms、测不通 --
         assertEquals("--", V0211Logic.latencyText(false, false, 128))
@@ -471,10 +468,11 @@ class V0211LogicTest {
                 "workspace/diga-gecko/app/src/main/java/com/diga/gecko/" +
                     "MainActivity.java"),
         ).firstOrNull { it.exists() }?.readText() ?: return
-        assertTrue(main.contains("VERSION = \"0.2.27\""))
-        // v0.2.20 混合式：状态卡总开关+范围三段，底部三列去掉
+        assertTrue(main.contains("VERSION = \"0.2.28\""))
+        // v0.2.28：状态卡总览+两侧开关行+编辑侧两段
         assertTrue(main.contains("buildStatusCard"))
-        assertTrue(main.contains("buildScopeSegments"))
+        assertTrue(main.contains("buildSideSwitchRow"))
+        assertTrue(main.contains("buildEditSideSegments"))
         assertTrue(!main.contains("proxyColumn("))
         assertTrue(main.contains("measureLatency()"))
         // 链式行与校验提示接线

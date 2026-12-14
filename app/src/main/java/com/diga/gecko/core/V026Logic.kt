@@ -17,9 +17,9 @@ import kotlin.math.abs
  */
 object V026Logic {
 
-    /** 所有开关开启颜色（绿色，v0.2.6 用户要求统一改绿）。 */
+    /** 所有开关开启颜色（v0.2.28 起统一实心蓝，见 V0228Logic）。 */
     fun switchOnColor(dark: Boolean): Int =
-        if (dark) 0xFF30D158.toInt() else 0xFF1E9E4A.toInt()
+        V0228Logic.blueSwitchOnColor(dark)
 
     /** 开关关闭轨道灰（同 v0.2.5，与背景/开启绿都可辨）。 */
     fun switchOffColor(dark: Boolean): Int =

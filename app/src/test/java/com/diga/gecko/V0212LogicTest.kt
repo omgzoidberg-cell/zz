@@ -97,14 +97,18 @@ class V0212LogicTest {
                 }
             }
         }
-        // 代理与链式同为红色，普通为绿色，三者开启色互不相同
+        // v0.2.28：代理/链式/普通三者开启色统一实心蓝
         assertEquals(
             V0212Logic.switchOnColor(V0212Logic.SWITCH_PROXY, false),
             V0212Logic.switchOnColor(V0212Logic.SWITCH_CHAIN, false),
         )
-        assertTrue(
-            V0212Logic.switchOnColor(V0212Logic.SWITCH_PROXY, false) !=
-                V0212Logic.switchOnColor(V0212Logic.SWITCH_NORMAL, false),
+        assertEquals(
+            V0212Logic.switchOnColor(V0212Logic.SWITCH_PROXY, false),
+            V0212Logic.switchOnColor(V0212Logic.SWITCH_NORMAL, false),
+        )
+        assertEquals(
+            V0212Logic.switchOnColor(V0212Logic.SWITCH_PROXY, true),
+            V0212Logic.switchOnColor(V0212Logic.SWITCH_NORMAL, true),
         )
     }
 
@@ -112,12 +116,12 @@ class V0212LogicTest {
     fun oldTranslucentTrackWouldWashOut() {
         // 旧实现等效模型：半透明轨道（alpha 约 30%）染深红色，
         // 叠白底合成后明显变浅成淡粉——像素断言能抓住这种泛白
-        val red = V0212Logic.switchOnColor(V0212Logic.SWITCH_PROXY, false)
-        val translucent = (0x4D shl 24) or (red and 0x00FFFFFF)
+        val blue = V0212Logic.switchOnColor(V0212Logic.SWITCH_PROXY, false)
+        val translucent = (0x4D shl 24) or (blue and 0x00FFFFFF)
         val washed = V0212Logic.blendOver(translucent, 0xFFFFFFFF.toInt())
-        assertTrue("半透明红叠白底应明显浅于实心红",
+        assertTrue("半透明蓝叠白底应明显浅于实心蓝",
             ((washed ushr 8) and 0xFF) >
-                ((red ushr 8) and 0xFF) + 60)
+                ((blue ushr 8) and 0xFF) + 30)
     }
 
     @Test
@@ -196,7 +200,7 @@ class V0212LogicTest {
                 "workspace/diga-gecko/app/src/main/java/com/diga/gecko/" +
                     "MainActivity.java"),
         ).firstOrNull { it.exists() }?.readText() ?: return
-        assertTrue(main.contains("VERSION = \"0.2.27\""))
+        assertTrue(main.contains("VERSION = \"0.2.28\""))
         // 自绘实心轨道/圆钮，不再给系统半透明轨道染色
         assertTrue(main.contains("solidSwitchTrack"))
         assertTrue(main.contains("solidSwitchThumb"))
@@ -204,7 +208,7 @@ class V0212LogicTest {
         assertTrue(main.contains("setThumbDrawable"))
         assertFalse(main.contains("setTrackTintList(new"))
         assertFalse(main.contains("setThumbTintList(new"))
-        // 链式开关红色种类接线
+        // 链式开关种类接线（v0.2.28 开启实心蓝）
         assertTrue(main.contains("V0212Logic.SWITCH_CHAIN"))
         assertTrue(main.contains("themeChainSwitch"))
         // 延迟自动测两个触发点：进代理页 + 内核就绪

@@ -25,12 +25,8 @@ class V025LogicTest {
             val on = V025Logic.switchOnColor(dark)
             val off = V025Logic.switchOffColor(dark)
             val bg = V022Logic.bgColor(dark)
-            // 深蓝：比旧强调蓝更深（对白对比度更高）
-            assertTrue(
-                "switch on deeper dark=$dark",
-                V023Logic.contrastRatio(on, 0xFFFFFFFF.toInt()) >
-                    V023Logic.contrastRatio(
-                        V022Logic.accentColor(dark), 0xFFFFFFFF.toInt()))
+            // v0.2.28 统一蓝 = 强调蓝（与延迟数字同色）
+            assertEquals(V022Logic.accentColor(dark), on)
             // 开启色与背景、关闭色都可辨
             assertTrue(
                 "switch on/bg dark=$dark",
@@ -46,8 +42,8 @@ class V025LogicTest {
                 V023Logic.contrastRatio(off, bg) >= 1.4)
             assertTrue(off != V022Logic.dividerColor(dark))
         }
-        assertEquals(0xFF005FCC.toInt(), V025Logic.switchOnColor(false))
-        assertEquals(0xFF0066E0.toInt(), V025Logic.switchOnColor(true))
+        assertEquals(0xFF007AFF.toInt(), V025Logic.switchOnColor(false))
+        assertEquals(0xFF0A84FF.toInt(), V025Logic.switchOnColor(true))
     }
 
     /** 文字百分比档位、吸附、fontSizeFactor 换算、持久化往返。 */

@@ -147,7 +147,7 @@ class V0220LogicTest {
                 .contains("36 个节点"),
         )
         // 主页代理入口只显示「代理」两个字，不带范围后缀；
-        // 开/关靠图标颜色区分（开=代理红，关=灰）
+        // 开/关靠图标颜色区分（开=开关蓝，关=灰）
         for (scope in ProxyScope.values()) {
             assertEquals("代理", V0220Logic.homeProxyStatus(scope))
         }
@@ -197,7 +197,7 @@ class V0220LogicTest {
             val white = V023Logic.roleColor(V023Logic.ROLE_WHITE, dark)
             assertTrue(contrast(white, accent) >= 3.0)
             assertTrue(contrast(accent, field) >= 3.0)
-            // 状态卡总开关实心红（alpha=255），关实心灰
+            // 代理开关实心蓝（alpha=255），关实心灰
             val on = V0212Logic.switchOnColor(V0212Logic.SWITCH_PROXY, dark)
             val off = V0212Logic.switchOffColor(dark)
             assertEquals(0xFF, (on ushr 24) and 0xFF)
@@ -251,24 +251,24 @@ class V0220LogicTest {
 
     @Test
     fun proxyPageHybridWiring() {
-        // 混合式：状态卡 + 范围三段 + 订阅入口行
+        // v0.2.28：状态卡总览 + 两侧开关行 + 编辑侧两段 + 订阅入口
         assertTrue(main.contains("buildStatusCard"))
-        assertTrue(main.contains("buildScopeSegments"))
+        assertTrue(main.contains("buildSideSwitchRow"))
+        assertTrue(main.contains("buildEditSideSegments"))
         assertTrue(main.contains("showSubscriptionPage"))
-        assertTrue(main.contains("applyScope"))
+        assertTrue(main.contains("applySideEnabled"))
         // 底部三开关/三页切换去掉
         assertFalse(main.contains("proxyColumn"))
         assertFalse(main.contains("proxyTab"))
         assertFalse(main.contains("buildSideTab"))
         // 悬浮键长按与主页入口同步新语义
-        assertTrue(main.contains("homeProxyStatus"))
+        assertTrue(main.contains("homeProxyIconColor"))
         val pm = src(
             "app/src/main/java/com/diga/gecko/core/ProxyManager.kt",
         )
-        assertTrue(pm.contains("fun setScope"))
-        assertTrue(pm.contains("migrateScope"))
-        assertTrue(pm.contains("reconcileScope"))
-        assertTrue(pm.contains("unifySelection"))
+        assertTrue(pm.contains("fun setSideEnabled"))
+        assertTrue(pm.contains("V0228Logic.migrate"))
+        assertFalse(pm.contains("unifySelection"))
     }
 
     @Test
@@ -286,14 +286,14 @@ class V0220LogicTest {
 
     @Test
     fun versionBumped() {
-        assertTrue(main.contains("VERSION = \"0.2.27\""))
+        assertTrue(main.contains("VERSION = \"0.2.28\""))
         val gradle = src("app/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 31"))
-        assertTrue(gradle.contains("versionName = \"0.2.27\""))
+        assertTrue(gradle.contains("versionCode = 32"))
+        assertTrue(gradle.contains("versionName = \"0.2.28\""))
         val manual = src("manual-build.py")
-        assertTrue(manual.contains("\"--version-code\", \"31\""))
-        assertTrue(manual.contains("\"--version-name\", \"0.2.27\""))
-        assertTrue(manual.contains("VERSION_CODE = 31"))
-        assertTrue(manual.contains("VERSION_NAME = \"0.2.27\""))
+        assertTrue(manual.contains("\"--version-code\", \"32\""))
+        assertTrue(manual.contains("\"--version-name\", \"0.2.28\""))
+        assertTrue(manual.contains("VERSION_CODE = 32"))
+        assertTrue(manual.contains("VERSION_NAME = \"0.2.28\""))
     }
 }
