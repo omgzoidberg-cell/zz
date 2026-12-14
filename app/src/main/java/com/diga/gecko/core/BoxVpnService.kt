@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
@@ -20,7 +21,10 @@ import kotlin.concurrent.thread
  * 系统代理 VPN 服务（v0.4.0 双开关的系统侧）：建 TUN 网卡把 fd 交给
  * CoreController 的单内核（tun-in 入站）。防回环靠内核出站
  * protect()（见 CoreController.autoDetectInterfaceControl 与
- * ConfigBuilder 的 auto_detect_interface），不按包名排除自身。
+ * ConfigBuilder 的 auto_detect_interface），不按包名排除自身；
+ * v0.2.30 起改为枚举全部已装包名逐个加入 allowed 列表
+ * （含自身），让平台把每个包名应用到所有 user 副本，
+ * vivo 多开分身（clone user）流量才被纳入 VPN uid 段。
  * 内核启停由 UI/ViewModel 编排（双开关组合重建），本服务只负责
  * 前台保活通知、TUN 创建、被其他 VPN 顶掉时状态回落、
  * 进程被杀重启后按持久化选择恢复系统代理。
@@ -240,6 +244,21 @@ class BoxVpnService : VpnService() {
             }
         }
 
+        // v0.2.30：枚举全部已装包名逐个加入 allowed 列表
+        // （含自身包名），establish 前完成。机制：AOSP
+        // Vpn.java 在不设 allowed/disallowed 时，VPN uid 段
+        // 只覆盖 VPN 所属 user；vivo 分身跑在 clone user
+        // （如 999），其 uid 不在段内，默认网络虽指向 VPN
+        // 流量却被丢弃——这正是 v0.2.29 去掉按包名排除后
+        // 分身仍没网的原因。而按包名列出 allowed 时，平台
+        // 会把该包名应用到所有副本（各 user 下同包名 uid
+        // 都进段），分身流量因此被正确纳入本体 VPN。
+        // 代价：VPN 开着期间新装的应用不在本次列表内，
+        // 走直连不进 TUN；重开系统代理（重建 TUN 重新
+        // 枚举）后即被纳入。防回环仍靠 protect()，自身
+        // 在 allowed 内不回环（内核出站已 protect 绕过）。
+        addAllInstalledAsAllowed(builder)
+
         // v0.2.29：不再按包名排除自身。vivo 多开分身与本体同
         // 包名（不同 user），按包名排除会波及分身、使其流量被
         // TUN 异常处理而没网（其他软件正常、关系统代理分身
@@ -261,6 +280,81 @@ class BoxVpnService : VpnService() {
         tunFd = pfd
         if (old != null && old !== pfd) runCatching { old.close() }
         return pfd.fd
+    }
+
+
+    /**
+     * v0.2.30：把全部已装包名逐个加入 TUN 的 allowed 列表
+     * （含自身包名），使平台按包名把每个应用的所有 user
+     * 副本（vivo 多开分身等 clone user）都纳入 VPN uid 段；
+     * 不设列表时 uid 段只覆盖 VPN 所属 user，分身流量被丢。
+     * 枚举需 QUERY_ALL_PACKAGES 权限（manifest 已声明），
+     * 否则 Android 11+ 包可见性过滤只返回少量包。
+     * 单个包名加入失败（如刚被卸载）跳过不崩；枚举为空或
+     * 抛异常时不设列表、回退旧行为（仅本体 user 进 VPN）
+     * 并打日志，绝不因枚举失败让系统代理起不来。
+     * 代价：VPN 开着时新装应用不在列表内走直连，重开
+     * 系统代理重新枚举后纳入。防回环仍靠 protect()。
+     */
+    private fun addAllInstalledAsAllowed(builder: Builder) {
+        val packages = runCatching {
+            val apps = if (Build.VERSION.SDK_INT >=
+                Build.VERSION_CODES.TIRAMISU
+            ) {
+                packageManager.getInstalledApplications(
+                    PackageManager.ApplicationInfoFlags.of(0),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getInstalledApplications(0)
+            }
+            // LinkedHashSet 去重；自身包名确保在内（枚举异常
+            // 过滤时也不漏，自身非内核流量照旧进 TUN 走
+            // 系统侧规则，内核出站靠 protect 防回环）
+            val names = LinkedHashSet<String>()
+            for (app in apps) {
+                val name = app.packageName
+                if (!name.isNullOrBlank()) names.add(name)
+            }
+            names.add(packageName)
+            names
+        }.onFailure { e ->
+            Log.e(
+                TAG,
+                "enumerate installed packages failed, " +
+                    "fall back to no allowed list",
+                e,
+            )
+        }.getOrNull()
+        if (packages.isNullOrEmpty()) {
+            Log.w(
+                TAG,
+                "installed packages empty, " +
+                    "fall back to no allowed list",
+            )
+            return
+        }
+        var added = 0
+        for (pkg in packages) {
+            runCatching { builder.addAllowedApplication(pkg) }
+                .onSuccess { added++ }
+                .onFailure { e ->
+                    Log.w(TAG, "addAllowedApplication skip $pkg", e)
+                }
+        }
+        if (added == 0) {
+            // 理论上到不了（自身包名至少能加）；真发生说明
+            // Builder 已处于异常状态，留日志便于真机定位。
+            // 注意此时列表可能已部分写入，无法撤销回退，
+            // 但 added==0 意味着一个都没写进去，等同旧行为。
+            Log.w(
+                TAG,
+                "no package added to allowed list, " +
+                    "fall back to old behavior",
+            )
+        } else {
+            Log.i(TAG, "allowed applications: $added packages")
+        }
     }
 
     fun closeTun() {

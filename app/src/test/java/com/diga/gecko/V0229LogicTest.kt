@@ -45,7 +45,10 @@ class V0229LogicTest {
         // 按包名排除自身的方法调用不得再出现（注释里也不写
         // 方法名，免得 verify-apk 的 dex 字符串检查误判）
         assertFalse(vpn.contains("addDisallowedApplication"))
-        assertFalse(vpn.contains("addAllowedApplication"))
+        // v0.2.30 起改为枚举全部包名加入 allowed 列表
+        // （不设列表时 uid 段只覆盖本体 user，分身仍没网；
+        // 详见 V0230LogicTest），此处不再断言无 allowed
+        assertTrue(vpn.contains("addAllowedApplication"))
         // TUN 仍正常建立：地址/路由/DNS 照旧
         assertTrue(vpn.contains("builder.establish()"))
         assertTrue(vpn.contains("builder.addRoute(\"0.0.0.0\", 0)"))
@@ -190,15 +193,15 @@ class V0229LogicTest {
         val gradle = src("app/build.gradle.kts")
         val manual = src("manual-build.py")
         val verify = src("verify-apk.sh")
-        assertTrue(main.contains("VERSION = \"0.2.29\""))
-        assertTrue(gradle.contains("versionCode = 33"))
-        assertTrue(gradle.contains("versionName = \"0.2.29\""))
-        assertTrue(manual.contains("\"--version-name\", \"0.2.29\""))
-        assertTrue(manual.contains("\"--version-code\", \"33\""))
-        assertTrue(manual.contains("VERSION_CODE = 33"))
-        assertTrue(manual.contains("VERSION_NAME = \"0.2.29\""))
-        assertTrue(verify.contains("'0.2.29'"))
-        assertTrue(verify.contains("versionCode='33'"))
+        assertTrue(main.contains("VERSION = \"0.2.30\""))
+        assertTrue(gradle.contains("versionCode = 34"))
+        assertTrue(gradle.contains("versionName = \"0.2.30\""))
+        assertTrue(manual.contains("\"--version-name\", \"0.2.30\""))
+        assertTrue(manual.contains("\"--version-code\", \"34\""))
+        assertTrue(manual.contains("VERSION_CODE = 34"))
+        assertTrue(manual.contains("VERSION_NAME = \"0.2.30\""))
+        assertTrue(verify.contains("'0.2.30'"))
+        assertTrue(verify.contains("versionCode='34'"))
         // verify 必须拦住包名排除方法引用回包
         assertTrue(verify.contains("addDisallowedApplication"))
     }

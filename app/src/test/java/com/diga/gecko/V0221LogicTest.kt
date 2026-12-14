@@ -293,10 +293,10 @@ class V0221LogicTest {
 
     @Test
     fun versionBumped() {
-        assertTrue(main.contains("VERSION = \"0.2.29\""))
+        assertTrue(main.contains("VERSION = \"0.2.30\""))
         assertTrue(
-            src("app/build.gradle.kts").contains("versionName = \"0.2.29\""),
+            src("app/build.gradle.kts").contains("versionName = \"0.2.30\""),
         )
-        assertTrue(src("app/build.gradle.kts").contains("versionCode = 33"))
+        assertTrue(src("app/build.gradle.kts").contains("versionCode = 34"))
     }
 }

@@ -1,4 +1,41 @@
-# zz（火狐版浏览器）v0.2.29
+# zz（火狐版浏览器）v0.2.30
+
+## v0.2.30 继续修多开分身没网（全包名 allowed + TUN 双栈）
+
+- 现象：真机 v0.2.29 分身仍没网（分身代理全关、本体开
+  系统代理）。根因：AOSP Vpn.java 不设 allowed/disallowed
+  时 VPN uid 段只覆盖 VPN 所属 user，vivo 分身跑在 clone
+  user（如 999），uid 不在段内，默认网络虽指向 VPN 流量
+  却被丢；按包名列 allowed 时平台把该包名应用到所有
+  副本（各 user 同包名 uid 都进段），分身才被纳入。
+- 改法一：BoxVpnService.openTunInternal 在 establish 前
+  枚举全部已装包名（PackageManager.getInstalledApplications，
+  manifest 新增 QUERY_ALL_PACKAGES 权限防包可见性过滤
+  枚举不全）逐个 addAllowedApplication，含自身包名；
+  单个包名失败跳过不崩，枚举为空/异常时回退不设列表
+  （旧行为）并打日志。防回环仍靠 protect()。代价：VPN
+  开着时新装应用不在列表内走直连，重开系统代理重新
+  枚举后纳入。
+- 改法二：TUN 地址双栈 ["172.19.0.1/30",
+  "fdfe:dcba:9876::1/126"]（sing-box 官方示例），修旧版
+  只有 IPv4 地址却加 ::/0 路由的 IPv6 黑洞；Builder 已有
+  inet6 地址/路由处理。
+- 不瘦身：d8 原样打包、omni.ja 不裁剪。正式签名覆盖
+  安装保留数据（versionCode 34），界面版本 v0.2.30。
+- 包 132,136,553 字节（约 126.0MiB），2 dex。
+
+验证：216 单元测试全过（新增 V0230LogicTest 5 个：
+allowed 枚举接线与 QUERY_ALL_PACKAGES、回退与单包跳过、
+TUN 双栈地址、protect 防回环不变、版本；V0229 旧断言
+同步为 allowed 存在、仍无 disallowed），verify-apk 通过
+（正式签名、0.2.30/versionCode 34、启动路径类与 manifest
+组件类齐全、包内含 addAllowedApplication/
+getInstalledApplications/双栈地址、manifest 含
+QUERY_ALL_PACKAGES），sing-box 内核 check 4 份真实生成
+配置全过（系统分流、系统全局、双开、仅浏览器对照）。
+真机待确认：本体开系统代理后多开分身能正常上网、
+本体浏览器/其他软件出口不变、新装应用重开系统代理
+后走代理。
 
 ## v0.2.29 修系统代理开时多开分身没网
 

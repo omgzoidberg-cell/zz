@@ -24,6 +24,11 @@
     <!-- v0.2.21 下载的 APK 点按直接安装（首次系统询问授权） -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- v0.2.30 修多开分身没网：建 TUN 时枚举全部已装包名逐个
+         加入 allowed 列表，平台才把每个包名应用到所有 user
+         副本（含 vivo 分身 clone user）；无此权限 Android 11+
+         包可见性过滤枚举不全，分身仍被丢在 VPN uid 段外 -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <!-- v0.2.17 关云备份：节点密钥/订阅令牌/历史/Cookie 不被

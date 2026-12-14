@@ -9,7 +9,8 @@ import org.json.JSONObject
  * 组装 sing-box 配置。v0.4.0 双开关：单内核双入站——
  * 浏览器入站 browser-in（mixed，只绑 127.0.0.1 随机端口，WebView 经
  * ProxyController 接入，不占系统 VPN）与系统入站 tun-in（TUN，代理全手机，
- * 参数同 DigaBox 已验证：gvisor、纯 IPv4、strict_route 关）。
+ * 参数同 DigaBox 已验证：gvisor、strict_route 关；v0.2.30 起
+ * TUN 地址双栈 IPv4+IPv6，修只有 IPv4 地址却加 ::/0 路由的 IPv6 黑洞）。
  * 两侧各选各的节点与路由模式（分流/全局/自动），路由与 DNS 规则按
  * inbound tag 区分，互不串扰。
  */
@@ -261,11 +262,24 @@ object ConfigBuilder {
                             put("listen_port", listenPort)
                         })
                         ProxySide.SYSTEM -> put(JSONObject().apply {
-                            // 同 DigaBox 已验证参数：gvisor、纯 IPv4（只给 IPv4 地址）、
-                            // strict_route 关、系统默认路由 + protect()
+                            // 同 DigaBox 已验证参数：gvisor、
+                            // strict_route 关、系统默认路由 + protect()。
+                            // v0.2.30 TUN 地址双栈（sing-box 官方示例）：
+                            // 旧版只有 IPv4 地址，Builder 却加 ::/0
+                            // 路由，IPv6 流量进 TUN 无地址承接成黑洞；
+                            // 加 IPv6 ULA 地址后 Builder 的 inet6
+                            // 地址/路由处理（BoxVpnService 已有）生效。
                             put("type", "tun")
                             put("tag", side.inboundTag)
-                            put("address", JSONArray(listOf("172.19.0.1/30")))
+                            put(
+                                "address",
+                                JSONArray(
+                                    listOf(
+                                        "172.19.0.1/30",
+                                        "fdfe:dcba:9876::1/126",
+                                    ),
+                                ),
+                            )
                             put("mtu", 9000)
                             put("auto_route", true)
                             put("strict_route", false)
