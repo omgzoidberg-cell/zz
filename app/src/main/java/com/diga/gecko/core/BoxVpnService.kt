@@ -18,7 +18,9 @@ import kotlin.concurrent.thread
 
 /**
  * 系统代理 VPN 服务（v0.4.0 双开关的系统侧）：建 TUN 网卡把 fd 交给
- * CoreController 的单内核（tun-in 入站），自身应用排除防回环。
+ * CoreController 的单内核（tun-in 入站）。防回环靠内核出站
+ * protect()（见 CoreController.autoDetectInterfaceControl 与
+ * ConfigBuilder 的 auto_detect_interface），不按包名排除自身。
  * 内核启停由 UI/ViewModel 编排（双开关组合重建），本服务只负责
  * 前台保活通知、TUN 创建、被其他 VPN 顶掉时状态回落、
  * 进程被杀重启后按持久化选择恢复系统代理。
@@ -189,7 +191,7 @@ class BoxVpnService : VpnService() {
 
     // ------------------------------------------------------------ TUN
 
-    /** 内核回调建 TUN（同 DigaBox 已验证实现 + 自身应用排除防回环）。 */
+    /** 内核回调建 TUN（同 DigaBox 已验证实现，防回环靠 protect()）。 */
     fun openTunInternal(options: TunOptions): Int {
         if (prepare(this) != null) error("缺少 VPN 权限")
 
@@ -238,8 +240,18 @@ class BoxVpnService : VpnService() {
             }
         }
 
-        // 自身应用排除出 TUN：浏览器流量走 browser-in、内核出站不回环
-        runCatching { builder.addDisallowedApplication(packageName) }
+        // v0.2.29：不再按包名排除自身。vivo 多开分身与本体同
+        // 包名（不同 user），按包名排除会波及分身、使其流量被
+        // TUN 异常处理而没网（其他软件正常、关系统代理分身
+        // 正常）。内核出站防回环改由 protect() 承担：系统侧
+        // 配置 auto_detect_interface=true 时，内核所有出站
+        // 拨号（TCP/UDP、direct、DNS DoH、节点/链式 detour
+        // 的最终拨号）都经 DefaultDialer 的 Control 回调
+        // autoDetectInterfaceControl -> VpnService.protect(fd)
+        // 绕过 TUN；WireGuard 每接口拨号则绑定物理网卡。
+        // 本体非内核流量（订阅拉取、更新检查等）系统代理开
+        // 时进 TUN 走系统侧规则，不回环（内核出站已 protect）；
+        // 浏览器侧仍走 mixed 入站 loopback，不受影响。
         val pfd = builder.establish() ?: error("VPN 网卡创建失败（权限被撤销？）")
         // v0.2.18 reload 路径旧实例关闭后新实例直接再建 TUN，
         // 中间没人 closeTun：新网卡建立后再关旧 pfd（内核对

@@ -41,7 +41,8 @@ import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
  * sing-box 内核控制器（v0.4.0 双开关）：单内核双入站。
  * 浏览器侧 mixed 入站绑 127.0.0.1 随机端口（WebView 经 ProxyController 接入，
  * 不占系统 VPN）；系统侧 TUN 入站经 BoxVpnService 建网卡代理全手机
- * （自身应用排除防回环，出站 protect() 绕过 VPN）。
+ * （防回环靠出站 protect() 绕过 VPN，不按包名排除自身，
+ * 免得 vivo 多开同包名分身没网，见 BoxVpnService）。
  * 任一开关开内核运行，都关停内核；切换任一侧都重建配置重启内核
  * （另一侧会有短暂中断，浏览器侧由 UI 先指向死端口 fail-closed）。
  *
@@ -461,10 +462,17 @@ object CoreController : PlatformInterface, CommandServerHandler {
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
 
     override fun autoDetectInterfaceControl(fd: Int) {
-        // 系统侧开时内核出站必须绕过 VPN 本身防回环（同 DigaBox protect()）；
-        // 仅浏览器侧时无 TUN，protect 无副作用/服务不存在则跳过。
-        // 配置 auto_detect_interface=false，出站走系统默认路由。
-        vpnService?.protect(fd)
+        // 系统侧开时内核出站必须绕过 VPN 本身防回环（v0.2.29
+        // 起这是唯一防回环机制，不再按包名排除自身）。内核只
+        // 在配置 route.auto_detect_interface=true 时才把
+        // ProtectFunc 挂到 DefaultDialer（TCP/UDP dialer 与
+        // UDP listener 的 Control），ConfigBuilder 因此在有
+        // 系统侧入站时置 true、仅浏览器侧置 false（无 TUN，
+        // 服务不存在则跳过，行为与旧版一致）。
+        val service = vpnService ?: return
+        if (!service.protect(fd)) {
+            Log.w(TAG, "protect(fd) failed, outbound may loop via TUN")
+        }
     }
 
     override fun openTun(options: TunOptions): Int {

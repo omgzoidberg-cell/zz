@@ -82,7 +82,7 @@
                 android:value="browser proxy connection keepalive" />
         </service>
 
-        <!-- 系统代理 VPN 服务（TUN 入站，自身应用排除防回环） -->
+        <!-- 系统代理 VPN 服务（TUN 入站，防回环靠内核出站 protect()） -->
         <service
             android:name=".core.BoxVpnService"
             android:exported="false"

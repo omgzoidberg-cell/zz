@@ -286,14 +286,14 @@ class V0220LogicTest {
 
     @Test
     fun versionBumped() {
-        assertTrue(main.contains("VERSION = \"0.2.28\""))
+        assertTrue(main.contains("VERSION = \"0.2.29\""))
         val gradle = src("app/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 32"))
-        assertTrue(gradle.contains("versionName = \"0.2.28\""))
+        assertTrue(gradle.contains("versionCode = 33"))
+        assertTrue(gradle.contains("versionName = \"0.2.29\""))
         val manual = src("manual-build.py")
-        assertTrue(manual.contains("\"--version-code\", \"32\""))
-        assertTrue(manual.contains("\"--version-name\", \"0.2.28\""))
-        assertTrue(manual.contains("VERSION_CODE = 32"))
-        assertTrue(manual.contains("VERSION_NAME = \"0.2.28\""))
+        assertTrue(manual.contains("\"--version-code\", \"33\""))
+        assertTrue(manual.contains("\"--version-name\", \"0.2.29\""))
+        assertTrue(manual.contains("VERSION_CODE = 33"))
+        assertTrue(manual.contains("VERSION_NAME = \"0.2.29\""))
     }
 }

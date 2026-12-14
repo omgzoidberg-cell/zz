@@ -199,6 +199,6 @@ class V0214LogicTest {
         assertTrue(src.contains("cleanOrphanPartials()"))
         assertTrue(src.contains("shouldCleanPartial"))
         // 版本号（父级统一升版，本线不改）
-        assertTrue(src.contains("\"0.2.28\""))
+        assertTrue(src.contains("\"0.2.29\""))
     }
 }

@@ -456,7 +456,17 @@ object ConfigBuilder {
                     })
                 }
                 put("final", if (sides.first().direct) "direct" else sides.first().proxyTag)
-                put("auto_detect_interface", false)
+                // v0.2.29 防回环开关：有系统侧（TUN）时必须 true，
+                // 内核才把 protect() 的 ProtectFunc 挂到所有出站
+                // 拨号（DefaultDialer TCP/UDP/listener，覆盖节点、
+                // direct 与 DNS DoH 的最终拨号）；false 时 protect
+                // 根本不会被调用，旧版靠按包名排除自身防回环，
+                // 但那会让 vivo 多开同包名分身没网。仅浏览器侧
+                // 无 TUN 保持 false，拨号行为与旧版一致。
+                put(
+                    "auto_detect_interface",
+                    sides.any { it.side == ProxySide.SYSTEM },
+                )
                 put("default_domain_resolver", "local")
             })
 

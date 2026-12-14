@@ -18,13 +18,16 @@ with zipfile.ZipFile(apk) as z:
     homes = [n for n in dex if b'Lcom/diga/gecko/MainActivity;' in z.read(n)]
     assert len(homes) == 1, f"应用代码 dex 数 {homes}"
     app = z.read(homes[0])
-    for s in ['network.proxy.socks', 'network.proxy.socks_remote_dns', '仅浏览器', '全局系统', '订阅自动更新', '节点不通', '浏览器代理连接通知', '直连', '打开方式', '复制链接', '点按打开 GitHub 下载新版', 'github.com/omgzoidberg-cell/zz/releases', 'syncIncognitoSecure', 'setPermissionDelegate', 'dns.alidns.com', 'doh.pub', 'evaluate', 'sniff', 'network.proxy.failover_direct', '0.2.28', '浏览器+系统', '浏览器代理', '系统代理', '浏览器代理开关', '系统代理开关', '系统已选', '浏览器已选', '下载不完整', '自动模式还缺', '源文件已变化', '网页缓存上限 300MB', '[resume]', 'requestNewSurface', 'finishShortcutDrag', '关闭标签', '新建标签', '安全连接', '缓存占用', 'browser.cache.disk.capacity', '[cache]', 'solidSwitchTrack', 'copyUploadsThenConfirm', 'upload-cache', '上传自测', '[upload]', 'maybeAutoMeasureLatency', '链式代理', 'sing-box v', '1.14.9', '国内节点做前置', 'muse.ai', 'getPullRefreshEnabled', '重连内核', '节点详情', '重连成功', '深色模式', '清除日志', '取消下载', 'vpn', '未连接', '添加到主页', '扫码导入节点', '本地节点', '已在主页', '这不是节点链接', '已连接', '文字大小', '删除', '下拉刷新', '松开刷新', '[media]', '[window]', '本站文字大小', '跟随全局', 'zz',
+    for s in ['network.proxy.socks', 'network.proxy.socks_remote_dns', '仅浏览器', '全局系统', '订阅自动更新', '节点不通', '浏览器代理连接通知', '直连', '打开方式', '复制链接', '点按打开 GitHub 下载新版', 'github.com/omgzoidberg-cell/zz/releases', 'syncIncognitoSecure', 'setPermissionDelegate', 'dns.alidns.com', 'doh.pub', 'evaluate', 'sniff', 'network.proxy.failover_direct', '0.2.29', '浏览器+系统', '浏览器代理', '系统代理', '浏览器代理开关', '系统代理开关', '系统已选', '浏览器已选', '下载不完整', '自动模式还缺', '源文件已变化', '网页缓存上限 300MB', '[resume]', 'requestNewSurface', 'finishShortcutDrag', '关闭标签', '新建标签', '安全连接', '缓存占用', 'browser.cache.disk.capacity', '[cache]', 'solidSwitchTrack', 'copyUploadsThenConfirm', 'upload-cache', '上传自测', '[upload]', 'maybeAutoMeasureLatency', '链式代理', 'sing-box v', '1.14.9', '国内节点做前置', 'muse.ai', 'getPullRefreshEnabled', '重连内核', '节点详情', '重连成功', '深色模式', '清除日志', '取消下载', 'vpn', '未连接', '添加到主页', '扫码导入节点', '本地节点', '已在主页', '这不是节点链接', '已连接', '文字大小', '删除', '下拉刷新', '松开刷新', '[media]', '[window]', '本站文字大小', '跟随全局', 'zz',
               '上次崩溃堆栈', '出错了（没有闪退）', '允许翻译的网站',
               '下载列表', '广告/跟踪拦截', '浏览器标识', '添加订阅',
               '无痕标签', 'diga-bridge']:
         assert s.encode() in app, f"缺关键字符串 {s}"
     # v0.2.28 去掉标题双开小开关：旧入口字符串不得再出现
     assert '双开浏览器和系统代理'.encode() not in app, "仍含标题双开开关"
+    # v0.2.29 去按包名排除自身（多开分身没网）：方法引用不得回包
+    assert b'addDisallowedApplication' not in app, "仍按包名排除自身（多开分身会没网）"
+    assert b'autoDetectInterfaceControl' in app, "缺 protect 防回环路径"
     # v0.2.25 去 BT：包内不得再有 libtorrent .so/类与 BT 入口字符串
     assert not any('torrent' in n.lower() for n in names), \
         f"包内仍有 torrent 文件 {[n for n in names if 'torrent' in n.lower()]}"
@@ -143,12 +146,12 @@ if "$BT/aapt2" dump xmltree "$APK" --file AndroidManifest.xml | grep -q '\${appl
 fi
 echo "manifest 占位符 ok"
 $BT/aapt2 dump badging "$APK" | grep -E "package:|application:|native-code"
-$BT/aapt2 dump badging "$APK" | grep -q "versionCode='32' versionName='0.2.28'" \
-  || { echo "manifest 版本不是 0.2.28/32"; exit 1; }
-echo "版本 0.2.28/32 ok"
-$BT/aapt2 dump badging "$APK" | grep -q "versionCode='32' versionName='0.2.28'" \
-  || { echo "manifest 版本不是 0.2.28/32"; exit 1; }
-echo "版本 0.2.28/32 ok"
+$BT/aapt2 dump badging "$APK" | grep -q "versionCode='33' versionName='0.2.29'" \
+  || { echo "manifest 版本不是 0.2.29/33"; exit 1; }
+echo "版本 0.2.29/33 ok"
+$BT/aapt2 dump badging "$APK" | grep -q "versionCode='33' versionName='0.2.29'" \
+  || { echo "manifest 版本不是 0.2.29/33"; exit 1; }
+echo "版本 0.2.29/33 ok"
 # 签名断言：v0.2.19 起交付包必须是正式证书，debug 证书直接判失败
 # （正式证书 SHA-256 指纹可公开；旧 debug 指纹 3fd28d1c… 不得出现）
 # 中文文件名在 POSIX locale 下 Java 读不到，验签走 ASCII 临时链接
