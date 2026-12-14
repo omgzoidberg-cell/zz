@@ -60,12 +60,12 @@ class V0223LogicTest {
     fun versionBumped() {
         val main = src(
             "app/src/main/java/com/diga/gecko/MainActivity.java")
-        assertTrue(main.contains("VERSION = \"0.2.26\""))
+        assertTrue(main.contains("VERSION = \"0.2.27\""))
         val gradle = src("app/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 30"))
-        assertTrue(gradle.contains("versionName = \"0.2.26\""))
+        assertTrue(gradle.contains("versionCode = 31"))
+        assertTrue(gradle.contains("versionName = \"0.2.27\""))
         val manual = src("manual-build.py")
-        assertTrue(manual.contains("\"--version-name\", \"0.2.26\""))
-        assertTrue(manual.contains("\"--version-code\", \"30\""))
+        assertTrue(manual.contains("\"--version-name\", \"0.2.27\""))
+        assertTrue(manual.contains("\"--version-code\", \"31\""))
     }
 }

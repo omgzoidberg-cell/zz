@@ -13,7 +13,9 @@ import kotlin.concurrent.thread
 /**
  * 火狐版代理编排：Gecko prefs 静态指向固定本地 mixed 端口，内核常驻。
  * v0.2.20 混合式单范围语义：关 / 仅浏览器 / 全局系统三选一，
- * 一套节点选择（两侧字段镜像同步），不再双开不同节点。
+ * 一套节点选择（两侧字段镜像同步）。v0.2.27 标题小开关双开：
+ * 浏览器+系统同时开、共用同一套选择，底层单范围记住开双开
+ * 前状态，关双开回落该单范围（语义见 V0227Logic）。
  * 底层仍是双入站引擎：仅浏览器 = 浏览器入站走节点；
  * 全局系统 = TUN 走节点、浏览器入口按系统侧接管；
  * 关 = 浏览器入口 direct 出站。旧 browserEnabled/systemEnabled
@@ -59,6 +61,21 @@ class ProxyManager(private val context: Context) {
     var lastScope: ProxyScope = ProxyScope.BROWSER
         private set
 
+    /**
+     * v0.2.27 双开：浏览器+系统同时开，共用同一套选择。
+     * scope 仍是底层单范围（开双开前状态），双开时两标志
+     * 恒 true；关双开回落 scope。
+     */
+    var dualEnabled: Boolean = false
+        private set
+
+    /** 总开关关之前是否双开（重开恢复双开用）。 */
+    var lastDual: Boolean = false
+        private set
+
+    /** 任一侧开着（双开或单范围非关）。 */
+    fun isProxyOn(): Boolean = V0227Logic.anyOn(scope, dualEnabled)
+
     init {
         val persistedBrowser = prefs.getBoolean(
             V0218Logic.PREF_BROWSER_ENABLED, false,
@@ -67,6 +84,10 @@ class ProxyManager(private val context: Context) {
         val persistedScope = prefs.getString(
             V0220Logic.PREF_PROXY_SCOPE, null,
         )?.let { runCatching { ProxyScope.valueOf(it) }.getOrNull() }
+        val persistedDual = prefs.getBoolean(
+            V0227Logic.PREF_DUAL_ENABLED, false,
+        )
+        lastDual = prefs.getBoolean(V0227Logic.PREF_LAST_DUAL, false)
         val migrated = if (persistedScope == null) {
             // 首次升级：双开优先全局系统，统一选择取系统侧；
             // 只开浏览器/双关取浏览器侧（见 V0220Logic 注释）
@@ -84,21 +105,35 @@ class ProxyManager(private val context: Context) {
             )
             reconciled
         }
-        // 恢复校验：开着但无节点/自动模式选不齐 -> 恢复为关并提示，
-        // 不假装开着（同 v0.2.18 浏览器开关恢复语义，扩到两范围）
+        // v0.2.27 双开对账：双开持久化与旧双标志不一致时以
+        // 标志为准（进程不在时 VPN 被顶掉只清系统标志，回落
+        // 仅浏览器不复活系统侧；双标志都在才保持双开）
         scope = migrated
-        if (scope != ProxyScope.OFF && state.nodes.isEmpty()) {
+        when (V0227Logic.reconcileDual(
+            persistedDual, persistedBrowser, persistedSystem,
+        )) {
+            V0227Logic.DualReconcile.KEEP_DUAL -> dualEnabled = true
+            V0227Logic.DualReconcile.FALLBACK_BROWSER ->
+                scope = ProxyScope.BROWSER
+            V0227Logic.DualReconcile.FALLBACK_SYSTEM ->
+                scope = ProxyScope.SYSTEM
+            V0227Logic.DualReconcile.OFF -> scope = ProxyScope.OFF
+            null -> Unit
+        }
+        // 恢复校验：开着但无节点/自动模式选不齐 -> 恢复为关并提示，
+        // 不假装开着（同 v0.2.18 浏览器开关恢复语义，扩到双开）
+        if (isProxyOn() && state.nodes.isEmpty()) {
             browserRestoreNote =
                 "代理上次开着，但现在没有节点，已恢复为关闭"
             scope = ProxyScope.OFF
-        } else if (scope != ProxyScope.OFF) {
-            val error = autoModeError(
-                V0220Logic.activeSide(scope) ?: ProxySide.BROWSER,
-            )
+            dualEnabled = false
+        } else if (isProxyOn()) {
+            val error = autoModeError(ProxySide.BROWSER)
             if (error != null) {
                 browserRestoreNote =
                     "代理上次开着，但$error，已恢复为关闭"
                 scope = ProxyScope.OFF
+                dualEnabled = false
             }
         }
         lastScope = V0220Logic.reopenScope(
@@ -131,10 +166,10 @@ class ProxyManager(private val context: Context) {
         save()
     }
 
-    /** scope 落到旧双标志 + prefs（init 与 setScope 共用）。 */
+    /** scope+双开落到旧双标志 + prefs（init 与切换共用）。 */
     private fun applyScopeFlags() {
-        browserEnabled = V0220Logic.browserFlag(scope)
-        val systemFlag = V0220Logic.systemFlag(scope)
+        browserEnabled = V0227Logic.browserFlag(scope, dualEnabled)
+        val systemFlag = V0227Logic.systemFlag(scope, dualEnabled)
         if (state.systemEnabled != systemFlag) {
             state = state.copy(systemEnabled = systemFlag)
             save()
@@ -142,6 +177,8 @@ class ProxyManager(private val context: Context) {
         prefs.edit()
             .putString(V0220Logic.PREF_PROXY_SCOPE, scope.name)
             .putString(V0220Logic.PREF_LAST_SCOPE, lastScope.name)
+            .putBoolean(V0227Logic.PREF_DUAL_ENABLED, dualEnabled)
+            .putBoolean(V0227Logic.PREF_LAST_DUAL, lastDual)
             .apply()
     }
 
@@ -160,10 +197,59 @@ class ProxyManager(private val context: Context) {
             if (error != null) return error
             lastScope = newScope
         }
+        // 点三段选任一段退出双开、切到该单范围（v0.2.27）
+        dualEnabled = false
+        lastDual = false
         scope = newScope
         resetHealth()
         applyScopeFlags()
         return null
+    }
+
+    /**
+     * v0.2.27 开/关双开。开：浏览器+系统同时开，共用同一套
+     * 选择，底层单范围不变（记住开双开前状态）；先校验节点/
+     * 自动模式，没选齐返回中文原因不改状态。系统侧 VPN 授权
+     * 由 UI 在调用前处理（prepare 流程，拒绝不调用本方法，
+     * 标题开关回弹不假开）。关：回落开双开前的单范围。
+     * 返回 null 成功，调用方随后 applyCore 生效。
+     */
+    fun setDualEnabled(enabled: Boolean): String? {
+        if (enabled) {
+            if (state.nodes.isEmpty()) return "还没有节点，先导入节点"
+            autoModeError(ProxySide.BROWSER)?.let { return it }
+            if (scope != ProxyScope.OFF) lastScope = scope
+            lastDual = true
+        } else {
+            lastDual = false
+        }
+        dualEnabled = enabled
+        resetHealth()
+        applyScopeFlags()
+        return null
+    }
+
+    /**
+     * 状态卡总开关：关 = 双开与单范围一起关（记住是否双开，
+     * 重开恢复）；开 = 回到关之前状态（双开或上次单范围）。
+     * 开双开时系统侧 VPN 授权由 UI 先处理。返回 null 成功。
+     */
+    fun setMasterEnabled(enabled: Boolean): String? {
+        if (!enabled) {
+            lastDual = dualEnabled
+            if (scope != ProxyScope.OFF) lastScope = scope
+            dualEnabled = false
+            scope = ProxyScope.OFF
+            resetHealth()
+            applyScopeFlags()
+            return null
+        }
+        return if (lastDual) {
+            scope = lastScope
+            setDualEnabled(true)
+        } else {
+            setScope(lastScope)
+        }
     }
 
     val systemEnabled: Boolean get() = state.systemEnabled
@@ -258,6 +344,8 @@ class ProxyManager(private val context: Context) {
         unifySelection(
             V0220Logic.migrationSourceSide(state.systemEnabled),
         )
+        dualEnabled = false
+        lastDual = false
         scope = V0220Logic.migrateScope(
             browserEnabled, state.systemEnabled,
         )
@@ -377,24 +465,40 @@ class ProxyManager(private val context: Context) {
     }
 
     /**
-     * 旧入口兼容：系统开关变化同步单范围（开=全局系统，
-     * 关且当前是全局系统=关）。VPN 被顶掉回落走这里。
+     * 旧入口兼容：系统开关变化同步范围（开=全局系统，关且
+     * 当前是全局系统=关）。VPN 被顶掉/授权拒绝走关这里：
+     * 双开回落仅浏览器（浏览器侧保持），授权拒绝时系统侧
+     * 本来没开、不误关浏览器（见 V0227Logic）。
      */
     fun setSystemEnabled(enabled: Boolean) {
         if (enabled) {
-            scope = ProxyScope.SYSTEM
-            lastScope = ProxyScope.SYSTEM
-        } else if (scope == ProxyScope.SYSTEM) {
-            scope = ProxyScope.OFF
+            if (!dualEnabled) {
+                scope = ProxyScope.SYSTEM
+                lastScope = ProxyScope.SYSTEM
+            }
+        } else {
+            scope = V0227Logic.scopeAfterSystemRevoked(scope, dualEnabled)
+            if (dualEnabled) {
+                dualEnabled = false
+                lastDual = false
+                lastScope = ProxyScope.BROWSER
+            }
         }
         applyScopeFlags()
     }
 
-    /** 旧入口兼容：浏览器开关变化同步单范围。 */
+    /** 旧入口兼容：浏览器开关变化同步范围（双开时关浏览器回落全局系统）。 */
     fun setBrowserEnabledCompat(enabled: Boolean) {
         if (enabled) {
-            scope = ProxyScope.BROWSER
-            lastScope = ProxyScope.BROWSER
+            if (!dualEnabled) {
+                scope = ProxyScope.BROWSER
+                lastScope = ProxyScope.BROWSER
+            }
+        } else if (dualEnabled) {
+            dualEnabled = false
+            lastDual = false
+            scope = ProxyScope.SYSTEM
+            lastScope = ProxyScope.SYSTEM
         } else if (scope == ProxyScope.BROWSER) {
             scope = ProxyScope.OFF
         }
@@ -867,7 +971,11 @@ class ProxyManager(private val context: Context) {
             },
         )
         CoreController.updateVpnNotification(
-            if (systemOn) "系统代理 · 已连接" else "系统代理",
+            when {
+                systemOn && dualEnabled -> "浏览器+系统 · 已连接"
+                systemOn -> "系统代理 · 已连接"
+                else -> "系统代理"
+            },
         )
     }
 }

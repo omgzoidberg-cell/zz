@@ -33,7 +33,7 @@ class V0218LogicTest {
 
     @Test
     fun versionAndGithubRow() {
-        assertTrue(main.contains("VERSION = \"0.2.26\""))
+        assertTrue(main.contains("VERSION = \"0.2.27\""))
         // 点按版本号行打开 GitHub Releases，长按进日志保留
         assertTrue(
             main.contains(
@@ -44,13 +44,13 @@ class V0218LogicTest {
         assertTrue(main.contains("openUrlNewTab(GITHUB_RELEASES_URL"))
         assertTrue(main.contains("versionRowParent.setOnLongClickListener"))
         val gradle = src("app/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 30"))
-        assertTrue(gradle.contains("versionName = \"0.2.26\""))
+        assertTrue(gradle.contains("versionCode = 31"))
+        assertTrue(gradle.contains("versionName = \"0.2.27\""))
         val manual = src("manual-build.py")
-        assertTrue(manual.contains("\"--version-code\", \"30\""))
-        assertTrue(manual.contains("\"--version-name\", \"0.2.26\""))
-        assertTrue(manual.contains("VERSION_CODE = 30"))
-        assertTrue(manual.contains("VERSION_NAME = \"0.2.26\""))
+        assertTrue(manual.contains("\"--version-code\", \"31\""))
+        assertTrue(manual.contains("\"--version-name\", \"0.2.27\""))
+        assertTrue(manual.contains("VERSION_CODE = 31"))
+        assertTrue(manual.contains("VERSION_NAME = \"0.2.27\""))
     }
 
     // ------------------------------------------------ 1 无痕补漏
